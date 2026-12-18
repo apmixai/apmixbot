@@ -14,12 +14,13 @@
 // it started, or that is called while still at earlier work, lets the round go on. Its
 // turn keeps running in its group Session, and what it ends with is posted to the group,
 // where the member that asked for it answers.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createUserMessage } from '@apmixbot/dsh-llm'
 import { defineTool } from '@apmixbot/dsh-tools'
+import { channelLabel, userLabel } from './chat-text.js'
 import { APP_FINDER, GROUP_LINE_READ, ROOM_LATE_ROUNDS, ROOM_REPLY_TIMEOUT_MS, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND, TEAM_TOOLS, TEXT_KEPT } from './constants.js'
 import { escapeRegExp, headOf, splitRef, textOf } from './text.js'
 import { mentionSpans, speakerOf } from '../shared/mentions.js'
@@ -34,6 +35,10 @@ const ROOM_EXTRA_TURNS = 4
 const ROOM_ADMIN_EXTRA_TURNS = 4
 const ROOM_TURNS_EACH = 2
 const ROOM_ADMIN_TURNS_EACH = 4
+
+// Only the engine's message identity is needed to recognize a queue entry
+// after a crash. Never keep a transport address or deduplicate by message text.
+const receiptFor = (id, text) => typeof id === 'string' && id ? createHash('sha256').update(JSON.stringify([id, text])).digest('hex') : undefined
 
 // Logs written before rooms were versioned get sequence numbers in place.
 const ensureRoomLog = (room) => {
@@ -178,6 +183,20 @@ export function install(rt) {
   }
   Object.assign(rt, { keepGroupLine, dropGroupLines })
 
+  // Channel hints belong to the round, never to the saved log or the
+  // replies. Route mentions from the original post, not its redacted copy.
+  function appendPost(room, channels, line, via) {
+    if (!via || line.botId !== undefined) {
+      appendRoom(room, line)
+      return line.text
+    }
+    const label = userLabel(via)
+    const text = rt.redactSecrets?.(line.text) ?? line.text
+    appendRoom(room, { ...line, text })
+    channels.set(room.seq, rt.redactSecrets?.(label) ?? label)
+    return text
+  }
+
   // A member's group Session, created on its first turn there. A new one starts with
   // a fresh look at the log and a brief of the member's own chat; the brief is the
   // first message, so it stays fixed and the prefix stays cacheable.
@@ -222,7 +241,10 @@ export function install(rt) {
     const leads = rt.isAdminOf(room, member.id)
     const lines = unseenLines(room, member.id)
     const earlier = lines.filter(line => line.seq < round.startSeq).slice(-ROOM_EARLIER_MAX)
-    const current = lines.filter(line => line.seq >= round.startSeq)
+    const current = lines.filter(line => line.seq >= round.startSeq).map(line => {
+      const who = round.channels.get(line.seq)
+      return who === undefined ? line : { ...line, who }
+    })
     const spokeThisRound = (room.seen[member.id] ?? 0) >= round.startSeq
     const index = round.slots.findIndex(slot => slot.status === 'speaking')
     const before = index
@@ -278,7 +300,7 @@ export function install(rt) {
     const turn = { botId: member.id, sessionId, exchangeId }
     const { started } = round
     started.push(turn)
-    room.seen[member.id] = room.seq
+    const through = room.seq
     // Checked before the delivery, which may start the turn at once.
     const busy = rt.live.get(sessionId)?.turn !== undefined
     const done = new Promise((resolve) => {
@@ -306,7 +328,11 @@ export function install(rt) {
       signal.addEventListener('abort', () => finish(null), { once: true })
     })
     try {
-      await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, files, ...(by ? { askedBy: by } : {}) })
+      const admitted = await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, files, ...(by ? { askedBy: by } : {}) },
+        { canSend: () => !signal.aborted && rt.ownsTeam() })
+      if (!admitted) rt.roomWaiters.get(exchangeId)?.resolve(null)
+      if (!admitted || signal.aborted) return null
+      if (room.sessions?.[member.id] === sessionId) room.seen[member.id] = through
       // Still held by an earlier request: this turn cannot start until the user answers.
       if (rt.waitsForApproval?.(sessionId)) rt.roomWaiters.get(exchangeId)?.approval()
       // Still at earlier work: the call waits in its inbox and is answered after that.
@@ -378,7 +404,7 @@ export function install(rt) {
       const content = Array.isArray(message.content) ? message.content : []
       const text = textOf(content)
       if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) break
-      lines.push({ id: message.id, text })
+      lines.push({ id: message.id, text, via: channelLabel(message.source) })
     }
     return lines
   })
@@ -388,23 +414,35 @@ export function install(rt) {
   // round would open with answer it next, inside this round. Each message leaves the
   // Session's inbox, so it does not open another round when this one ends. Returns
   // the number of turns added, which the round's limit allows for.
-  function drainRoomInbox(room, round, turns, index, agent) {
+  async function drainRoomInbox(room, round, turns, index, agent, signal) {
     // The greeting's prompt tells the admin the user has not written yet.
     if (round.kickoff) return 0
-    const lines = waitingLines(agent).filter(line => agent.inbox.remove(line.id))
+    const lines = waitingLines(agent)
     if (lines.length === 0) return 0
+    for (const line of lines) {
+      const receipt = receiptFor(line.id, line.text)
+      const saved = receipt && room.log.find(item => item.receipt === receipt)
+      if (saved) line.logged = saved.seq
+      else line.shown = appendPost(room, round.channels, { who: 'User', text: line.text, receipt }, line.via)
+    }
+    // If the write fails the Session still owns the input. If the host stops
+    // between these two commits the next relay reuses the saved line.
+    room.lateRounds = 0
+    await rt.save()
+    if (signal.aborted) return 0
+    if (!rt.ownsTeam() || rt.roomOf(room.id) !== room) throw new Error('The group changed while saving its inbox')
     const before = round.slots.length
     const members = room.members.map(rt.botOf).filter(Boolean)
+    const remaining = new Map(waitingLines(agent).map(line => [line.id, line.text]))
     for (const line of lines) {
-      appendRoom(room, { who: 'User', text: line.text })
-      round.replies.push({ kind: 'user', text: line.text, time: Date.now() })
+      if (remaining.get(line.id) !== line.text || !agent.inbox.remove(line.id)) continue
+      if (line.logged === undefined) round.replies.push({ kind: 'user', text: line.shown, time: Date.now() })
+      else round.startSeq = Math.min(round.startSeq, line.logged)
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
-      callMembers(round, turns, index - 1, openingSpeakers(room, { text: line.text }), note, ROOM_ADMIN_TURNS_EACH)
+      callMembers(round, turns, index - 1, openingSpeakers(room, line), note, ROOM_ADMIN_TURNS_EACH)
     }
-    // The user spoke in this room, so late results may call members again.
-    room.lateRounds = 0
-    void rt.save().catch(() => {})
+    if (agent.session) await ctx.sessions.flush(agent.session)
     return round.slots.length - before
   }
 
@@ -415,8 +453,8 @@ export function install(rt) {
     // this round: it drains at the loop's head even once the slots ran out.
     for (let index = 0; (index < round.slots.length || waitingLines(agent).length > 0) && round.turns < limit; index += 1) {
       if (signal.aborted) break
-      limit += drainRoomInbox(room, round, turns, index, agent)
-      if (index >= round.slots.length) break
+      limit += await drainRoomInbox(room, round, turns, index, agent, signal)
+      if (signal.aborted || index >= round.slots.length) break
       const slot = round.slots[index]
       const member = rt.botOf(slot.id)
       // Settings may change mid-round, for example when the admin removes someone.
@@ -502,6 +540,13 @@ export function install(rt) {
       const queued = rt.roomInbox.get(room.id) ?? []
       rt.roomInbox.delete(room.id)
       const posts = queued.length > 0 ? queued : [{ text: '' }]
+      const channels = new Map()
+      for (const post of posts) {
+        const receipt = receiptFor(post.inboxId, post.text)
+        if (!receipt) continue
+        const prior = room.log.find(line => line.receipt === receipt)
+        if (prior) post.logged = prior.seq
+      }
       // A post a running round already logged stays inside the round this relay opens.
       const startSeq = Math.min(room.seq + 1, ...posts.map(post => post.logged).filter(seq => typeof seq === 'number'))
       // The opening greeting is a cue for the admin, not a line of the group; a member's
@@ -513,11 +558,11 @@ export function install(rt) {
         // A file stays with its line and reaches each member the line is shown to.
         const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, room.id)
         const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-        appendRoom(room, {
+        appendPost(room, channels, {
           ...(post.botId ? { who: rt.botOf(post.botId)?.name ?? post.name ?? 'Bot', botId: post.botId } : { who: 'User' }),
           text,
           ...(post.files === undefined ? {} : { files: post.files }),
-        })
+        }, post.via)
       }
       if (posts.some(post => !post.botId && !post.kickoff)) room.lateRounds = 0
       await rt.save()
@@ -532,6 +577,7 @@ export function install(rt) {
         roomId: room.id,
         members: room.members,
         startSeq,
+        channels,
         ...(opener.kickoff ? { kickoff: true } : {}),
         ...(references.length > 0 ? { references, shown: [] } : {}),
         slots: openingSpeakers(room, opener).map(member => ({
@@ -684,9 +730,11 @@ export function install(rt) {
     if (opener.progress) return found
     if (opener.late) return found.length > 0 ? found : members.filter(bot => bot.id === opener.askedBy)
     if (opener.member) return found
-    if (found.length > 0 && !all) return found
-    if (!all && room.mode === 'admin' && admin) return [admin]
-    return admin ? [admin, ...members.filter(bot => bot !== admin)] : members
+    const chosen = found.length > 0 && !all ? found
+      : !all && room.mode === 'admin' && admin ? [admin]
+        : admin ? [admin, ...members.filter(bot => bot !== admin)] : members
+    if (opener.botId || typeof opener.logged !== 'number') return chosen
+    return chosen.filter(bot => (room.seen[bot.id] ?? 0) < opener.logged)
   }
 
   // A Bot's message into the group's own Session, which relays it as a new round.

@@ -468,6 +468,13 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-nav>.bt-thumb{left:8px;right:8px;border-radius:8px;background:var(--bt-active)}
 .bt-settings-nav[data-glide] .bt-settings-item[aria-current=page]{background:transparent}
 .bt-settings-shell{margin-top:auto}
+.bt-settings-find{position:relative;z-index:3;flex:none;margin-bottom:6px}
+.bt-settings-find .bt-q-field{align-items:center;gap:6px;padding:4px 8px;color:var(--bt-ink-2);background:var(--bt-main)}
+.bt-settings-find .bt-q-field:focus-within{border-color:var(--bt-accent)}
+.bt-settings-find .bt-q-input{font-size:13px}
+.bt-settings-results{position:absolute;top:calc(100% + 4px);left:0;width:min(352px,calc(var(--bt-set-w) - 16px));max-height:min(396px,calc(var(--bt-set-h) - 68px));box-sizing:border-box;overflow-y:auto;scrollbar-width:thin;padding:6px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);box-shadow:0 8px 24px var(--bt-line-2)}
+.bt-settings-results mark{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);color:inherit}
+.bt-settings [data-setting-hit]{outline:2px solid var(--bt-accent);outline-offset:2px}
 /* Usage while another page is open: out of the flow, so it keeps its layout, and not
    rendered. */
 .bt-settings-usage[data-off]{position:absolute;top:0;left:198px;width:calc(var(--bt-set-w) - 198px);height:100%;box-sizing:border-box;content-visibility:hidden;pointer-events:none}

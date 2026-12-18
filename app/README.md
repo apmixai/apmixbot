@@ -49,6 +49,8 @@ At every start the Host puts these three bundles at the head of the profile's bu
 
 `npm test` checks the composition of the profile, the data move, the update checks and that every package the app runs on is a dependency (see [Package](#package)).
 
+`npm run check-packed -- --dev` runs the same mock chat, Bot statistics, Settings search and About checks on the source app with the workspace's Electron runtime. It uses temporary data and closes the window automatically. Run `npm run check-packed` without `--dev` to check packaging and bundled dependencies too.
+
 `scripts/shot.mjs` starts the app on throwaway folders, saves a screenshot of its window, prints the page text, closes the window the way a user does and waits until the app exits. Use the plugin's mock model (`MOCK_PORT=<port> node ../plugin/dev/mock-llm.mjs`):
 
 ```sh
@@ -86,10 +88,10 @@ A user can always run the setup of a new version over the old one; an app built 
 To make an update, in `app/`:
 
 ```sh
-npm run set-version -- 0.2.1   # the new version, in every file that names it; it must be above the current one
-npm run dist                   # the setup: dist-pack/ApmixBot-0.2.1-win-x64.exe (run `npm run build` in plugin/ first when src/client changed)
+npm run set-version -- 1.0.1   # the new version, in every file that names it; it must be above the current one
+npm run dist                   # the setup: dist-pack/ApmixBot-1.0.1-win-x64.exe (run `npm run build` in plugin/ first when src/client changed)
 npm run check-packed           # the packaged app starts and answers
-npm run check-upgrade -- <the setup of the version before> dist-pack/ApmixBot-0.2.1-win-x64.exe
+npm run check-upgrade -- <the setup of the version before> dist-pack/ApmixBot-1.0.1-win-x64.exe
 ```
 
 `check-upgrade` (`scripts/check-upgrade.mjs`) makes the update as a user does: it installs the old setup, opens the installed app, installs the new setup over it while it is open, opens the updated app, and uninstalls. The app runs on throwaway folders, but the program is installed for the current user, so the check refuses to run where ApmixBot is installed. Keep the setup of every version you give out: it is the "version before" of the next check.
@@ -103,10 +105,11 @@ A new version reaches the installed apps when its GitHub release is published on
 - On Windows the app updates itself with electron-updater. At its start and every 4 hours it reads `latest.yml` of the newest release, downloads the installer in the background and checks its sha512. A dialog then asks whether to restart now; otherwise the installer runs when the app quits. The checks start before the Host, so that a version whose Host does not start can still update.
 - On macOS the app checks the releases at start and every 4 hours and asks once per version, after that release's zip for this Mac is attached. Download opens the release page; the app does not install the update itself.
 
-`scripts/check-update.mjs` checks the update of a packaged app with a local feed:
+`scripts/check-update.mjs` checks the update of a packaged app with a local feed. The script supplies the feed address at runtime. Build the test update in a disposable checkout after packaging the current version:
 
 ```sh
-npx electron-builder --publish never -c.extraMetadata.version=<next version> -c.directories.output=dist-next -c.publish.provider=generic -c.publish.url=http://127.0.0.1/   # the feed
+npm run set-version -- <next-version>
+npm run dist -- -c.directories.output=dist-next
 node scripts/check-update.mjs "dist-pack/win-unpacked/ApmixBot.exe" dist-next --kill
 ```
 

@@ -152,6 +152,36 @@ async function team(call, sent) {
   return room
 }
 
+test('channel hints belong only to the tagged lines of the active round', async (t) => {
+  const { rt, call, emit, userMessage, relay, inboxOf, answer, stop, sent } = start()
+  t.after(stop)
+  const room = await team(call, sent)
+  rt.redactSecrets = text => text.replaceAll('mask-this', '[masked]')
+  const opening = userMessage('@Chief review mask-this')
+  opening.data.source.rpcId = 'im:slack:private-source'
+  await emit(room.id, opening)
+  const round = relay(room.id, 'check')
+  const first = await turnFor(sent)
+  const extra = userMessage('@Chief add mask-this').data
+  extra.source.rpcId = 'im:discord:private-source'
+  inboxOf(room.id).nextStep.push({ id: 'more', ...extra })
+  await answer(first.sessionId, first.message.source.exchangeId, 'Reviewed.', 1)
+  const second = await turnFor(sent, first)
+  await answer(second.sessionId, second.message.source.exchangeId, 'Added.', 2)
+  const result = await round
+
+  await emit(room.id, userMessage('@Writer catch up'))
+  const later = relay(room.id, 'next')
+  const writer = await turnFor(sent, first, second)
+  await answer(writer.sessionId, writer.message.source.exchangeId, 'Ready.', 1)
+  await later
+  assert.match(first.message.content[0].text, /User \(via Slack\): @Chief review \[masked\]/)
+  assert.match(second.message.content[0].text, /User \(via Discord\): @Chief add \[masked\]/)
+  assert.match(writer.message.content[0].text, /User: @Chief review \[masked\]/)
+  assert.doesNotMatch(JSON.stringify(sent), /mask-this|private-source/)
+  assert.doesNotMatch(JSON.stringify([rt.roomOf(room.id).log, result, writer.message]), /Slack|Discord|private-source|mask-this|"via"/)
+})
+
 test('a message the composer queues mid-round joins the round and leaves the Session\'s queue', async (t) => {
   const { call, emit, userMessage, compose, relay, inboxOf, answer, stop, sent } = start()
   t.after(stop)
@@ -178,6 +208,59 @@ test('a message the composer queues mid-round joins the round and leaves the Ses
   assert.deepEqual(result.replies.map(reply => reply.name ?? 'User'), ['Chief', 'User', 'Writer'])
   // Taken out of the queue, the message opens no second round after this one.
   assert.deepEqual(inboxOf(room.id).nextTurn, [])
+})
+
+test('a mid-round handover persists before removal and a stale inbox after restart does not wake a member twice', async (t) => {
+  const first = start()
+  let active = first
+  t.after(() => active.stop())
+  const room = await team(first.call, first.sent)
+  await first.emit(room.id, first.userMessage('Begin'))
+  const running = first.relay(room.id, 'first')
+  const chief = await turnFor(first.sent)
+  const message = '@Writer check the draft'
+  await first.compose(room.id, message)
+  const inbox = first.inboxOf(room.id)
+  const [queued] = inbox.nextTurn
+  const save = first.rt.save
+  const waiting = Promise.withResolvers()
+  const hold = Promise.withResolvers()
+  first.rt.save = async () => {
+    if (first.rt.roomOf(room.id).log.some(line => line.text === message)) {
+      waiting.resolve()
+      await hold.promise
+    }
+    await save()
+  }
+  await first.answer(chief.sessionId, chief.message.source.exchangeId, 'Draft ready', 1)
+  await waiting.promise
+  assert.deepEqual(inbox.nextTurn, [queued])
+  hold.resolve()
+  const writer = await turnFor(first.sent, chief)
+  assert.equal(inbox.nextTurn.length, 0)
+  await first.answer(writer.sessionId, writer.message.source.exchangeId, 'Checked', 1)
+  await running
+  await first.stop({ keep: true })
+
+  const again = start({ home: first.home })
+  active = again
+  await again.rt.load()
+  const replay = again.userMessage(message)
+  replay.data.id = queued.id
+  await again.emit(room.id, replay)
+  const after = JSON.parse(await again.relay(room.id, 'stale'))
+  assert.deepEqual(after.replies, [])
+  assert.deepEqual(again.sent, [])
+  assert.equal(again.rt.roomOf(room.id).log.filter(line => line.text === message).length, 1)
+  // A different request with the very same text is still new.
+  await again.emit(room.id, { type: 'user/message', data: { ...replay.data, id: randomUUID() } })
+  const next = again.relay(room.id, 'fresh')
+  const fresh = await turnFor(again.sent)
+  assert.equal(fresh.sessionId, writer.sessionId)
+  await again.answer(fresh.sessionId, fresh.message.source.exchangeId, 'Checked again', 2)
+  const result = JSON.parse(await next)
+  assert.deepEqual(result.replies.map(item => item.text), ['Checked again'])
+  assert.equal(again.sent.length, 1)
 })
 
 test('a plain message steered mid-round is answered by everyone, admin first, inside the round', async (t) => {

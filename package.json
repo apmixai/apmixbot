@@ -1,6 +1,6 @@
 {
   "name": "apmixbot-workspace",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "ApmixBot: the agent engine, the Bot plugin and the desktop app, as one npm workspace",
   "license": "Apache-2.0",

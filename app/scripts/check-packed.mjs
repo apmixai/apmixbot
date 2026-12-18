@@ -1,19 +1,22 @@
 // Check a packaged app: start it on throwaway folders with the apmixbot mock model, choose a model,
 // send a message, wait for the reply, then close the window the way a user does and wait until
 // the app has exited. Fails on a page error or a non-zero exit.
-// Usage: node scripts/check-packed.mjs [app executable] [screenshot.png]
+// Usage: node scripts/check-packed.mjs [app executable | --dev] [screenshot.png]
 // The executable defaults to the one that `npm run pack` or `npm run dist` writes into dist-pack/.
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { mockEnv } from './mock-patch.mjs'
+import { hostPort } from '../src/host-port.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [given, shotFile] = process.argv.slice(2)
-const executable = given || packedExecutable()
+const development = given === '--dev'
+const executable = development ? createRequire(import.meta.url)('electron') : given || packedExecutable()
 
 function packedExecutable() {
   const out = join(root, 'dist-pack')
@@ -164,21 +167,56 @@ async function chat(cdp) {
   // The mock model starts its reply with "Got it: " and the message.
   await until(text('Got it: packaged app check'), 'the reply')
   await sleep(1000)
-  console.log(`check-packed: chat ${JSON.stringify(await evaluate('document.body.innerText.slice(-200)'))}`)
+  console.log('check-packed: received the mock reply')
+
+  const click = async (selector) => {
+    const node = `document.querySelector(${JSON.stringify(selector)})`
+    await until(node, selector, 15_000)
+    await evaluate(`${node}.click()`)
+  }
+  const press = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+    for (const type of ['keyDown', 'keyUp']) await cdp.call('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers })
+  }
+  const search = async (query) => {
+    await press('k', 'KeyK', 75, process.platform === 'darwin' ? 4 : 2)
+    await until("document.activeElement.matches('.bt-settings-find input')", 'Settings search focus', 5000)
+    await cdp.call('Input.insertText', { text: query })
+    await until("document.querySelector('.bt-settings-results [aria-selected=true]')", `a result for ${query}`, 5000)
+    await press('Enter', 'Enter', 13)
+  }
+  await click('.bt-pill[aria-label="View conversation details"]')
+  await until("document.querySelector('.bt-run-stats')?.textContent.includes('turn')", 'Bot statistics', 15_000)
+  await click('.bt-pill[aria-expanded=true]')
+  await click('.bt-account')
+  const settings = "[...document.querySelectorAll('.bt-account-menu button')].find(node => node.textContent.trim() === 'Bot settings')"
+  await until(settings, 'the Bot settings menu', 5000)
+  await evaluate(`${settings}.click()`)
+  await until("document.querySelector('.bt-settings-find input')", 'Settings search', 5000)
+  await search('context window')
+  await until("document.querySelector('details[open] [data-setting-hit][data-setting=\"Context window (tokens)\"]')", 'the expanded model setting', 5000)
+  await search('About ApmixBot')
+  const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+  await until(`document.querySelector('.bt-about-version')?.textContent === ${JSON.stringify(`Version ${version}`)}`, 'the packaged version in About', 10_000)
+  await click('.bt-settings-close')
+  await until("!document.querySelector('.bt-settings')", 'Settings to close', 5000)
+  console.log(`check-packed: statistics, Settings search and About ${version} passed`)
 }
 
 let failed = false
 const problems = []
 try {
   const modelUrl = await startMock()
-  const port = 9300 + Math.floor(Math.random() * 600)
+  const port = await hostPort(join(work, 'debug-port.json'))
   // A terminal inside an Electron-based editor may set ELECTRON_RUN_AS_NODE, which turns the app into plain Node.
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env
   Object.assign(env, {
     APMIXBOT_HOME: join(work, 'home'), APMIXBOT_SHELL_DATA: join(work, 'shell'),
+    APMIXBOT_WORKSPACE: join(work, 'workspace'), APMIXBOT_UPDATE_URL: '',
     ...mockEnv(join(work, 'mock.patch.yml'), modelUrl),
   })
-  const app = spawn(outsideCheckout(resolve(executable)), [`--remote-debugging-port=${String(port)}`], { stdio: 'inherit', env })
+  if (development) console.log('check-packed: testing the development app with the workspace Electron runtime')
+  const program = development ? executable : outsideCheckout(resolve(executable))
+  const app = spawn(program, [...(development ? [root] : []), `--remote-debugging-port=${String(port)}`], { stdio: 'inherit', env })
   children.push(app)
   const exited = new Promise((done) => { app.once('exit', (code, signal) => { done({ code, signal }) }) })
   const cdp = devtools((await appPage(port, Date.now() + 120_000)).webSocketDebuggerUrl, problems)

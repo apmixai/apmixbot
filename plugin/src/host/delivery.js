@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@apmixbot/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import { pendingMessages, sessionEvents } from './recovery.js'
 import { headOf, textOf } from './text.js'
 
 export function install(rt) {
@@ -36,6 +37,38 @@ export function install(rt) {
   // Roles recorded as team exchanges.
   const EXCHANGE_ROLES = new Set(['request', 'reply', 'stopped'])
 
+  const invalidTarget = () => Object.assign(new Error('The destination no longer belongs to this Bot.'), { code: 'bot/invalid-target' })
+
+  // A room is a separate conversation, even when the recipient is the only
+  // remaining member. Never substitute a private chat for an explicit address.
+  function deliveryTarget({ toId, role, roomId, logicalAddress, sessionId }) {
+    if (typeof toId !== 'string' || !toId || !rt.botOf(toId)) throw invalidTarget()
+    let group = role === 'room' ? roomId : undefined
+    if (role === 'room' && !group) throw invalidTarget()
+    if (logicalAddress !== undefined) {
+      const address = typeof logicalAddress === 'string' ? logicalAddress.trim() : ''
+      if (address.startsWith('room:') && address.endsWith(`:${toId}`)) {
+        const named = address.slice(5, -toId.length - 1)
+        if (!named || (group !== undefined && named !== group)) throw invalidTarget()
+        group = named
+      } else if (group !== undefined || (address !== `fg:${toId}` && address !== `foreground:${toId}`)) {
+        throw invalidTarget()
+      }
+    } else if (sessionId !== undefined && group === undefined) {
+      group = rt.groupOwners.get(sessionId)?.roomId
+    }
+    const room = rt.roomOf(group)
+    const target = group === undefined ? rt.chatOf(toId) : room?.sessions?.[toId]
+    if (typeof target !== 'string' || !target.trim() || (sessionId !== undefined && sessionId !== target)) throw invalidTarget()
+    if (group === undefined) {
+      if (rt.chatOwners.get(target) !== toId || rt.groupOwners.has(target)) throw invalidTarget()
+    } else {
+      const owner = rt.groupOwners.get(target)
+      if (!room?.members.includes(toId) || owner?.botId !== toId || owner.roomId !== group || rt.chatOwners.has(target)) throw invalidTarget()
+    }
+    return target
+  }
+
   // `sessionId` defaults to the recipient's own chat; group turns name its group Session.
   // `deferred`: a request the Bot already read mid-turn, handed back to answer in a
   // turn of its own; its exchange was recorded when it first arrived. `resumed` and
@@ -48,11 +81,32 @@ export function install(rt) {
   // `length`: the whole message's length when it went as a file (attachLong). `work`:
   // the work (handoffs.js) a result that came back goes on with. `merged`: a request
   // that takes in an earlier one its recipient had not read, under that one's exchange.
-  async function deliver({ fromId, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, askedBy, fromRoomId, files = [], length, work }) {
+  async function deliver(args, { canSend, wholeText, recovering } = {}) {
+    const { fromId, toId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer, deferred, resumed, retried, resent, merged, askedBy, fromRoomId, files = [], length, work } = args
+    const targetSessionId = deliveryTarget(args)
     const from = rt.botOf(fromId)
-    const to = rt.botOf(toId)
-    if (to === undefined) throw new Error(`Unknown Bot ${toId}`)
+    await rt.ensureCapabilities(targetSessionId)
+    const agent = await resolveAgent(targetSessionId)
+    // Membership and part ownership can change during either await.
+    if (deliveryTarget(args) !== targetSessionId || agent.session.id !== targetSessionId) throw invalidTarget()
+    if (canSend && !canSend(agent)) return undefined
+    if (!rt.ownsTeam()) throw new Error('The Bot team is read-only.')
     const fromName = from?.name ?? 'You'
+    const returning = role === 'reply' && !deferred && rt.ownsWork(fromId, replyTo)
+    if (returning && state.works[replyTo].from !== toId) throw invalidTarget()
+    if (returning && recovering) {
+      // The caller's durable inbox or log can be ahead of state.json.
+      // Don't send another answer under a newly generated exchange id.
+      const matches = source => source?.kind === SOURCE_KIND && source.role === 'reply'
+        && source.replyTo === replyTo && source.senderSessionId === fromId
+      const pending = pendingMessages(agent.inbox).find(item => matches(item.source))
+      const prior = pending ?? sessionEvents(agent.session).findLast(event => event?.type === 'user/message' && matches(event.data.source))?.data
+      if (prior) {
+        const parent = rt.closeWork(replyTo, fromName, wholeText ?? text, { exchangeId: prior.source.exchangeId, sessionId: targetSessionId, files, length })
+        if (!pending && parent) rt.takenWork(parent, replyTo)
+        return prior.source.exchangeId
+      }
+    }
     const room = rt.roomOf(roomId)
     const asker = work === undefined ? undefined : rt.botOf(state.works?.[work]?.from)?.name
     // Session events reject `undefined` members, so optional fields are omitted instead.
@@ -73,7 +127,21 @@ export function install(rt) {
       ...(askedBy ? { askedBy } : {}),
       ...(fromRoomId ? { senderRoomId: fromRoomId } : {}),
     }
-    const targetSessionId = sessionId ?? rt.chatOf(toId)
+    const message = createUserMessage({
+      content: [
+        { type: 'text', text: `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, asker })}\n${text}` },
+        ...files.map(attachment => ({ type: 'file', attachment })),
+      ],
+      source,
+    })
+    rt.noteDelivery(targetSessionId, { ...args, exchangeId })
+    try {
+      if (steer) agent.steer(message)
+      else agent.followup(message)
+    } catch (error) {
+      rt.forgetDelivery(exchangeId)
+      throw error
+    }
     if (EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried && !resent) {
       // The whole text is in its file, or in the Session it goes to; exchangeText reads
       // it back there.
@@ -83,21 +151,11 @@ export function install(rt) {
       const earlier = merged ? state.exchanges.findIndex(other => other.id === exchangeId) : -1
       if (earlier === -1) state.exchanges.push(entry)
       else state.exchanges[earlier] = entry
-      void rt.save().catch(() => {})
+      if (!returning) void rt.save().catch(() => {})
     }
-    await rt.ensureCapabilities(targetSessionId)
-    const agent = await resolveAgent(targetSessionId)
-    // A steered message cuts into a running turn at its next step; a follow-up
-    // queues for the next turn (see turns.js for how each is routed).
-    const message = createUserMessage({
-      content: [
-        { type: 'text', text: `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, asker })}\n${text}` },
-        ...files.map(attachment => ({ type: 'file', attachment })),
-      ],
-      source,
-    })
-    if (steer) agent.steer(message)
-    else agent.followup(message)
+    // Commit the exchange and release the caller's wait in one snapshot,
+    // only after its inbox has accepted the result.
+    if (returning) rt.closeWork(replyTo, fromName, wholeText ?? text, { exchangeId, sessionId: targetSessionId, files, length })
     await ctx.sessions.flush(agent.session)
     return exchangeId
   }
@@ -124,8 +182,8 @@ export function install(rt) {
   // A message a Bot sends past MESSAGE_INLINE_MAX goes as a engine file: it is stored once,
   // not in every Session it reaches, and the model reads it with its file tools when it
   // needs it. Undefined when this engine cannot store files.
-  async function attachLong(text, name) {
-    if (text.length <= MESSAGE_INLINE_MAX) return { text, files: [] }
+  async function attachLong(text, name, inlineLimit = MESSAGE_INLINE_MAX) {
+    if (text.length <= inlineLimit) return { text, files: [] }
     try {
       const file = await ctx.get?.('attachments')?.saveFile({ data: new TextEncoder().encode(text), name })
       if (file === undefined) return undefined
@@ -158,5 +216,5 @@ export function install(rt) {
     return { text, whole: true }
   }
 
-  Object.assign(rt, { resolveAgent, deliver, exchangeText, attachLong, fileText })
+  Object.assign(rt, { resolveAgent, deliver, deliveryTarget, exchangeText, attachLong, fileText })
 }

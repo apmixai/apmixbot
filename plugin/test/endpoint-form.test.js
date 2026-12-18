@@ -10,13 +10,19 @@ const bundle = await build({
   external: ['react', 'react-dom', '@apmixbot/dsh-client-ui-primitives'],
 })
 const module = { exports: {} }
+let frame
 runInNewContext(bundle.outputFiles[0].text, {
   module, exports: module.exports,
   require: (name) => {
     const platform = {
       react: {
         createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
-        useState: initial => [initial, () => {}],
+        useState(initial) {
+          if (!frame) return [initial, () => {}]
+          const cell = frame.cells[frame.next++] ??= { value: initial }
+          return [cell.value, value => { cell.value = typeof value === 'function' ? value(cell.value) : value }]
+        },
+        useRef: initial => frame ? frame.cells[frame.next++] ??= { current: initial } : { current: initial },
         useEffect: () => {},
       },
       'react-dom': {},
@@ -37,6 +43,7 @@ const listed = count => Array.from({ length: count }, (_, index) => ({ id: `m${i
 
 test('typed model ids split at commas and spaces', () => {
   assert.deepEqual(Array.from(typedIds(' gpt-a, gpt-b,gpt-c\ngpt-d ,, ')), ['gpt-a', 'gpt-b', 'gpt-c', 'gpt-d'])
+  assert.deepEqual(Array.from(typedIds('one,two,one two')), ['one', 'two'])
   assert.deepEqual(Array.from(typedIds('')), [])
 })
 
@@ -74,4 +81,26 @@ test('the form asks for the endpoint, protocol and key, and adds nothing until i
   assert.equal(connect.props.disabled, true)
   assert.equal(connect.props.className, 'bt-q-submit')
   assert.equal(button(EndpointForm({ actions: {} }), 'Add').props.className, 'bt-soft bt-soft-sm')
+})
+
+test('a late model list cannot select a model on a different endpoint', async (t) => {
+  const replies = []
+  const actions = { providerModels: () => new Promise(resolve => { replies.push(resolve) }) }
+  frame = { cells: [] }
+  t.after(() => { frame = undefined })
+  const draw = () => { frame.next = 0; return EndpointForm({ actions }) }
+  const change = value => nodes(draw(), node => node.props['aria-label'] === 'Endpoint')[0].props.onChange({ target: { value } })
+  change('https://first.example')
+  button(draw(), 'Fetch models').props.onClick()
+  change('https://second.example')
+  button(draw(), 'Fetch models').props.onClick()
+  replies[0]([{ id: 'stale' }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(button(draw(), 'Add').props.disabled, true)
+  assert.ok(button(draw(), 'Asking…'))
+  replies[1]([{ id: 'current' }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(button(draw(), 'Add').props.disabled, false)
+  change('https://third.example')
+  assert.equal(button(draw(), 'Add').props.disabled, true)
 })

@@ -16,7 +16,9 @@
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
 import { BlockAssembler, createUserMessage } from '@apmixbot/dsh-llm'
+import { channelLabel, displayView, isViewCall, shownView, tableCardText, tableLine, userLabel, viewTurns } from './chat-text.js'
 import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, REPLY_KIND, SOURCE_KIND } from './constants.js'
+import { absoluteLinks } from './links.js'
 import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, parseDecision, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, splitRef, textOf } from './text.js'
@@ -141,27 +143,34 @@ export function replyText(text) {
   }).join('\n\n')
 }
 
-export function historyEntry(event, group) {
+export function historyEntry(event, group, { compact = false, hidden, redact } = {}) {
   if (event.type === 'assistant/message') {
     const text = textOf(event.data?.message?.content)
     return text === '' ? undefined : { answer: true, text }
   }
   // Cards only show in an own chat. A PTC program's sub-call asks too.
-  const named = (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') ? event.data?.name : undefined
-  if ((named === 'ask_user' || named === 'show_view') && !group) {
-    const text = named === 'ask_user' ? cardText(event.data.arguments) : viewCardText(event.data.arguments)
+  if (!group && isViewCall(event)) {
+    const card = shownView(event, hidden)
+    if (card === undefined) return
+    const table = compact ? undefined : tableCardText(card, redact)
+    if (table !== undefined) return { answer: true, text: table, table: true }
+    const text = viewCardText(card)
+    return { answer: true, text: redact?.(text) ?? text }
+  }
+  if (!group && (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') && event.data?.name === 'ask_user') {
+    const text = cardText(event.data.arguments)
     return text === '' ? undefined : { answer: true, text }
   }
+  if (event.type !== 'user/message') return
   const source = event.data?.source
-  if (event.type === 'user/message' && source?.kind === REPLY_KIND) {
-    return { answer: false, who: 'user', text: replyText(textOf(event.data.content)), keepAnswers: true }
-  }
-  if (event.type !== 'user/message' || (source?.kind !== 'user' && source?.kind !== SOURCE_KIND)) return undefined
-  const text = textOf(event.data.content)
+  if (source?.kind !== 'user' && source?.kind !== REPLY_KIND && source?.kind !== SOURCE_KIND) return
+  const via = channelLabel(source)
+  const raw = textOf(event.data.content)
+  const text = source.kind === REPLY_KIND ? replyText(raw) : raw
   const ours = source.kind === SOURCE_KIND
-  const skipped = (ours && (source.handoff === true || source.role === 'kickoff')) || (!group && text.startsWith('[Group chat'))
+  const skipped = (ours && (source.handoff === true || source.role === 'kickoff')) || (source.kind !== REPLY_KIND && !group && text.startsWith('[Group chat'))
   // A turn that went on after a handoff did real work, so its answers stay.
-  return { answer: false, who: ours ? 'bot' : 'user', text: skipped ? '' : text, keepAnswers: !skipped || (ours && source.resume === true) }
+  return { answer: false, who: ours ? 'bot' : 'user', text: skipped ? '' : text, keepAnswers: !skipped || (ours && source.resume === true), ...(via ? { via } : {}) }
 }
 
 // A note with every heading in order but some translated (e.g. "## Objectifs" for "## Goals")
@@ -311,20 +320,28 @@ export function install(rt) {
   }
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
-  async function* partLines(sessionId, signal, { group = false, pages } = {}) {
+  async function* partLines(sessionId, signal, { group = false, pages, tables = false, skipTurn = false } = {}) {
     // Read backwards, a Bot's answers come before the message they answer.
     let answers = []
+    const hidden = new Set(state.exchangeTurns?.[sessionId] ?? [])
     for await (const event of rt.eventsBackwards(sessionId, signal, pages)) {
-      const entry = historyEntry(event, group)
+      if (skipTurn) {
+        if (event.type === 'turn/start') skipTurn = false
+        continue
+      }
+      const entry = historyEntry(event, group, { compact: !tables, hidden, redact: rt.redactSecrets })
       if (entry === undefined) continue
       if (entry.answer) {
-        answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
+        const text = entry.table ? tableLine(entry.text) : `You: ${entry.text}`
+        answers.push({ text, time: event.time, seq: event.seq, who: 'you', ...(entry.table ? { table: true } : {}) })
         continue
       }
       const kept = entry.keepAnswers ? answers : []
       answers = []
       yield* kept
-      if (entry.text !== '') yield { text: entry.who === 'user' ? `User: ${entry.text}` : entry.text, time: event.time, seq: event.seq, who: entry.who }
+      if (entry.text === '') continue
+      const text = entry.who === 'user' ? `${userLabel(entry.via)}: ${entry.text}` : entry.text
+      yield { text: entry.via ? rt.redactSecrets?.(text) ?? text : text, time: event.time, seq: event.seq, who: entry.who, ...(entry.via ? { via: entry.via } : {}) }
     }
   }
 
@@ -1214,16 +1231,22 @@ export function install(rt) {
   // Earlier parts of a Bot's own chat, newest page first, for the chat to show above
   // the current part as one conversation.
   const EARLIER_PAGE = 60
-  function displayItems(partId, events) {
-    const hidden = new Set(state.exchangeTurns[partId] ?? [])
+  function displayItems(partId, events, folder) {
+    const hidden = new Set(state.exchangeTurns?.[partId] ?? [])
     const items = []
-    for (const event of events) {
+    for (const event of viewTurns(events, rt.live?.get(partId))) {
+      if (isViewCall(event)) {
+        const group = rt.groupOwners?.has(partId) || rt.pastOwners?.get(partId)?.roomId !== undefined || rt.roomOf?.(partId) !== undefined
+        const entry = group ? undefined : displayView(event, hidden, rt.redactSecrets)
+        if (entry) items.push(entry)
+        continue
+      }
       if (event.type === 'assistant/message') {
         if (hidden.has(event.data?.turn)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
         for (const block of content) {
-          if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') items.push({ kind: 'bot', text: block.text, time: event.time })
+          if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') items.push({ kind: 'bot', text: absoluteLinks(block.text, folder), time: event.time })
         }
         continue
       }
@@ -1247,15 +1270,18 @@ export function install(rt) {
 
   async function partPage(parts, index, cursor) {
     const part = parts[index]
-    const agent = await rt.resolveAgent(part.sessionId)
+    const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+    // Only earlier parts show their file links in a different Session.
+    const location = await rt.readSessionLocation?.(part.sessionId, { signal, withFolder: index < parts.length - 1 })
+    const throughSeq = location?.throughSeq ?? (await ctx.sessionController.projections?.({ sessionId: part.sessionId }, signal))?.asOfSeq
     const page = await ctx.sessionController.page({
       address: { kind: 'session', sessionId: part.sessionId },
-      throughSeq: Number(agent.session.seq) - 1,
+      throughSeq,
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
       maxMessages: EARLIER_PAGE,
-    }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+    }, signal)
     const events = page.records.map(record => record.event)
-    const items = displayItems(part.sessionId, events)
+    const items = displayItems(part.sessionId, events, location?.folder)
     const more = page.hasMore && events.length > 0
     // The line above a part's first message marks where it began.
     if (!more && index > 0) items.unshift({ kind: 'divider', time: part.startedAt })
@@ -1282,5 +1308,6 @@ export function install(rt) {
     return { sessionId: parts.at(-1).sessionId, ...(await partPage(parts, index, cursor)) }
   }
 
-  Object.assign(rt, { clock, partsOf, historyEntry, partLines, noteText, earlierPage, chatPage, displayItems, followFolder, heldBack, switchJobs: () => switches.values() })
+  const movingPart = id => switches.has(id) || checking.has(id) || condensing.has(id) || freshParts.has(id) || Boolean(state.switching?.[id])
+  Object.assign(rt, { clock, partsOf, historyEntry, partLines, noteText, earlierPage, chatPage, displayItems, followFolder, heldBack, movingPart, switchJobs: () => switches.values() })
 }

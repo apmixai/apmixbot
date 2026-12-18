@@ -139,7 +139,7 @@ function kindLabel(kind, botFocus) {
 function Tabs({ label, value, options, onChange, boxRef }) {
   const names = options.map(([, text]) => text).join('\n')
   const glide = useGlide(`${value}\n${names}`, { box: boxRef })
-  return h('div', { ref: glide.box, className: 'bt-us-tabs', role: 'group', 'aria-label': label },
+  return h('div', { ref: glide.box, className: 'bt-us-tabs', role: 'group', 'aria-label': label, 'data-setting': label },
     h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
     options.map(([id, text, icon]) => h('button', { key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id) }, icon ? h(icon) : null, text)))
 }
@@ -147,7 +147,7 @@ function Tabs({ label, value, options, onChange, boxRef }) {
 function Stats({ range, total, previous }) {
   const shown = useTween(total.total)
   const change = previous > 0 ? Math.round(((total.total - previous) / previous) * 100) : null
-  const cell = (label, value) => h('div', { className: 'bt-us-stat' }, h('span', { className: 'bt-us-stat-label' }, label), h('span', { className: 'bt-us-stat-value' }, value))
+  const cell = (label, value) => h('div', { className: 'bt-us-stat', 'data-setting': label }, h('span', { className: 'bt-us-stat-label' }, label), h('span', { className: 'bt-us-stat-value' }, value))
   return h('section', { className: 'bt-us-stats', style: { '--i': 0 } },
     h('div', { className: 'bt-us-stat bt-us-stat-main' },
       h('span', { className: 'bt-us-stat-label' }, lastText(range)),
@@ -177,7 +177,7 @@ function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
   const tipSide = hover !== null && hover >= count / 2
     ? { right: `calc(${((count - hover) / count) * 100}% + 8px)` }
     : { left: `calc(${((hover + 1) / count) * 100}% + 8px)` }
-  return h('section', { className: 'bt-us-card bt-us-chart', style: { '--i': 1 } },
+  return h('section', { className: 'bt-us-card bt-us-chart', 'data-setting': 'Tokens over time', style: { '--i': 1 } },
     h('div', { className: 'bt-us-card-head' },
       h('h3', null, t('Tokens over time'), h('span', null, unitLabel(range.unit))),
       onBy ? h(Tabs, { label: t('Group usage by'), value: by, onChange: onBy, options: [['bot', t('By Bot')], ['model', t('By model')]] }) : null),
@@ -365,7 +365,7 @@ function Heat({ view, keep, paint, index }) {
   } : null
   const active = [...daily.values()].filter(value => value > 0).length
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
-  return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
+  return h('section', { className: 'bt-us-card bt-us-heat', 'data-setting': 'Activity', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
     h('div', { className: 'bt-us-heat-months', 'aria-hidden': true }, months),
     h('div', { className: 'bt-us-heat-plot', onMouseLeave: () => setHover(null) },
@@ -394,7 +394,7 @@ const focusOf = id => (typeof id !== 'string' ? null
   : id.startsWith('owner:') ? { kind: 'owner', key: id.slice('owner:'.length) }
   : null)
 
-export function UsagePage({ roster, actions, focusId }) {
+export function UsagePage({ roster, actions, focusId, onAvailable }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
   const [rangeId, setRangeId] = useState('7d')
@@ -403,6 +403,7 @@ export function UsagePage({ roster, actions, focusId }) {
   const [by, setBy] = useState('bot')
   const tabs = useRef(null)
   const focus = focusOf(focusId)
+  useEffect(() => { if (view) onAvailable?.(view.rows.length > 0) }, [view?.rows.length, onAvailable])
   useEffect(() => {
     let stopped = false
     let timer

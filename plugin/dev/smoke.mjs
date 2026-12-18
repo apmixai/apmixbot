@@ -225,10 +225,12 @@ await step('the view answer reaches Writer and clears the card', () => {
 await step('Writer shows a view just under the byte limit', () => send(botNamed('Writer').id, 'big view'), (_value, calls) => {
   return expect(calls.some(call => (call.out ?? []).some(block => block.type === 'tool_use' && block.name === 'show_view')), 'Writer did not call show_view')
 })
-await step('the big view survives a re-read of the part', () => api('earlier', { sessionId: botNamed('Writer').sessionId ?? botNamed('Writer').id }), (page) => {
-  const found = (page?.items ?? []).find(item => JSON.stringify(item).includes('show_view'))
-  return expect(found !== undefined, `no show_view call in the part (${JSON.stringify(page?.items?.length)})`)
-    ?? expect(JSON.stringify(found).length > 7500, `the call came back without its view (${JSON.stringify(found).length} chars)`)
+// `earlier` starts before the current part; this card is still in `chat`.
+await step('the big view survives a re-read of the part', () => api('chat', { botId: botNamed('Writer').id }), (page) => {
+  const found = page?.items?.find(item => item.kind === 'view' && item.title === 'A long note')
+  const body = found?.view?.children?.map(node => node.text).join('')
+  return expect(found !== undefined, 'the display card was not in the current part')
+    ?? expect(body === 'x'.repeat(7800), `the card did not retain its text (${body?.length} chars)`)
 })
 
 await step('user creates Coder, who keeps the default model', () => api('create-bot', { name: 'Coder', role: 'Engineer', instructions: 'Write code.' }), (bot) => {

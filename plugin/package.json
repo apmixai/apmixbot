@@ -1,6 +1,6 @@
 {
   "name": "apmixbot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "ApmixBot: a team of long-lived AI Bots, with Main Bots, Bot-to-Bot messages and group chats",
   "keywords": [

@@ -109,10 +109,10 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
           : admin ? t('{name} leads this group: it can call members with @Name, change the group, and post here.', { name: admin.name })
             : t('No admin yet. An admin can call members with @Name, change the group, and post here.')))),
     h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), hint: t('Kept above the other chats.'), on: room.pinned === true, onChange: pinned => run(actions.setFlags(room.id, { pinned })) }),
-      h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, onChange: hidden => run(actions.setFlags(room.id, { hidden })) })),
+      h(SwitchRow, { setting: 'Pin', label: t('Pin'), hint: t('Kept above the other chats.'), on: room.pinned === true, onChange: pinned => run(actions.setFlags(room.id, { pinned })) }),
+      h(SwitchRow, { setting: 'Hide from sidebar', label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, onChange: hidden => run(actions.setFlags(room.id, { hidden })) })),
     h(Card, { title: t('Manage') },
-      h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', 'data-confirm': confirming || undefined, onClick: remove },
+      h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', 'data-setting': 'Delete group', 'data-confirm': confirming || undefined, onClick: remove },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: room.name }) : t('Delete group')),
           h('span', { className: 'bt-set-hint' }, confirming ? t('Click again to delete. Its history is archived.') : t('Removes the group chat. Its members stay on the team.'))),
@@ -139,7 +139,7 @@ export function NewGroupForm({ roster, actions, run, onCreated, onCancel }) {
   const chip = (bot, on, onClick, role) => h('button', {
     key: bot.id, type: 'button', role, className: 'bt-ng-chip', 'aria-checked': on, onClick,
   }, h(BotAvatar, { bot, size: 22, badge: false, live: false }), h('span', { className: 'bt-ng-name' }, bot.name), on && role === 'radio' ? h(AdminStar) : null)
-  return h('div', { className: 'bt-set-card bt-ng' },
+  return h('div', { className: 'bt-set-card bt-ng', 'data-setting': 'Create group chat' },
     h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label bt-ng-label' }, h(AdminStar), t('Choose the group admin'))),
       h('div', { className: 'bt-ng-picks', role: 'radiogroup', 'aria-label': t('Group admin') },
