@@ -2,7 +2,7 @@
 
 The ApmixBot plugin: the Bot team, written as a plugin of the engine in [`../engine`](../engine). It turns the engine into a team of long-lived Bots that talk to you, to each other and in group chats. See the [project page](../README.md) for an overview and install steps. `apmixbot` is the internal name of the plugin package.
 
-> Early release (v0.2). Features, tools and the saved data format can still change.
+> Early release (v1.0.1). Features, tools and the saved data format can still change.
 
 ## Features
 

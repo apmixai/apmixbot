@@ -1,7 +1,7 @@
 // The form that connects a model API by its endpoint and API key: the Models page adds a
 // provider with it, and so does the first model card of a Bot that has no model. The key
 // goes to the host to list the endpoint's models and to be stored, and never comes back.
-import { createElement as h, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CheckIcon } from './icons.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE } from './motion.js'
@@ -17,14 +17,15 @@ const ENDPOINT_HINT = 'https://gateway.example/v1'
 const SEARCH_FROM = 12
 
 export const failureText = failure => hostText(failure?.message ?? String(failure))
-export const typedIds = text => text.split(/[\s,]+/).map(id => id.trim()).filter(Boolean)
+export const typedIds = text => [...new Set(text.split(/[\s,]+/).filter(Boolean))]
 
 // Listed models to toggle, and model ids typed by hand for an endpoint that lists none.
 // `models` is null until the endpoint was asked; `picked` holds model ids.
-export function ModelPicker({ models, picked, onPick, typed, onType }) {
+export function ModelPicker({ models, picked, onPick, typed, onType, setting, provider, jump }) {
   const [query, setQuery] = useState('')
+  useEffect(() => { if (jump?.model) setQuery('') }, [jump])
   const listed = models ?? []
-  const needle = query.trim().toLowerCase()
+  const needle = listed.length > SEARCH_FROM ? query.trim().toLowerCase() : ''
   const shown = needle === '' ? listed : listed.filter(model => model.id.toLowerCase().includes(needle) || (model.name ?? '').toLowerCase().includes(needle))
   const toggle = id => onPick(picked.includes(id) ? picked.filter(item => item !== id) : [...picked, id])
   return h('div', { className: 'bt-endpoint-models' },
@@ -41,10 +42,11 @@ export function ModelPicker({ models, picked, onPick, typed, onType }) {
     listed.length > 0 ? h('div', { className: 'bt-secret-bots bt-endpoint-found', role: 'group', 'aria-label': t('Models') },
       shown.length === 0 ? h('span', { className: 'bt-set-hint' }, t('No model matches.')) : shown.map(model => h('button', {
         key: model.id, type: 'button', className: 'bt-secret-bot', 'aria-pressed': picked.includes(model.id),
+        'data-setting': jump?.model === `${provider}/${model.id}` ? 'Model' : undefined,
         title: model.name && model.name !== model.id ? model.name : undefined, onClick: () => toggle(model.id),
       }, h('code', null, model.id), picked.includes(model.id) ? h(CheckIcon) : null))) : null,
     h('input', {
-      className: 'bt-input', 'aria-label': t('Model ids'), value: typed, spellCheck: false, autoComplete: 'off',
+      className: 'bt-input', 'aria-label': t('Model ids'), 'data-setting': setting, value: typed, spellCheck: false, autoComplete: 'off',
       placeholder: listed.length > 0 ? t('Other model ids, separated by commas') : t('Model ids, separated by commas'),
       onChange: event => onType(event.target.value),
     }))
@@ -60,7 +62,18 @@ export function EndpointForm({ actions, onAdded, onCancel, submitLabel, busyLabe
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const set = (field, value) => setDraft(current => ({ ...current, [field]: value }))
+  const discovery = useRef(0)
+  const set = (field, value) => {
+    if (['baseURL', 'api', 'key'].includes(field) && value !== draft[field]) {
+      // Results and pending requests belong to the previous connection.
+      discovery.current++
+      setFound(null)
+      setPicked([])
+      setAsking(false)
+      setError('')
+    }
+    setDraft(current => ({ ...current, [field]: value }))
+  }
   const size = Number(draft.contextWindow)
   const sized = model => (Number.isInteger(size) && size > 0 && model.contextWindow === undefined ? { ...model, contextWindow: size } : model)
   const models = [
@@ -71,16 +84,18 @@ export function EndpointForm({ actions, onAdded, onCancel, submitLabel, busyLabe
   const ready = hasEndpoint && models.length > 0 && !busy
   const fetchModels = () => {
     if (asking || !hasEndpoint) return
+    const request = ++discovery.current
     setAsking(true)
     setError('')
     void Promise.resolve(actions.providerModels({ baseURL: draft.baseURL, api: draft.api, key: draft.key }))
       .then((list) => {
+        if (request !== discovery.current) return
         const listed = Array.isArray(list) ? list : []
         setFound(listed)
         // An endpoint that serves one model leaves nothing to choose.
         setPicked(current => (listed.length === 1 ? [listed[0].id] : current.filter(id => listed.some(model => model.id === id))))
-      }, failure => setError(failureText(failure)))
-      .finally(() => setAsking(false))
+      }, failure => { if (request === discovery.current) setError(failureText(failure)) })
+      .finally(() => { if (request === discovery.current) setAsking(false) })
   }
   const add = () => {
     if (!ready) return
@@ -95,22 +110,22 @@ export function EndpointForm({ actions, onAdded, onCancel, submitLabel, busyLabe
   return h('div', { className: 'bt-endpoint', 'data-variant': variant },
     h('div', { className: 'bt-endpoint-pair' },
       h('input', {
-        className: 'bt-input', 'aria-label': t('Endpoint'), placeholder: ENDPOINT_HINTS[draft.api] ?? ENDPOINT_HINT, value: draft.baseURL,
+        className: 'bt-input', 'aria-label': t('Endpoint'), 'data-setting': card ? undefined : 'Endpoint', placeholder: ENDPOINT_HINTS[draft.api] ?? ENDPOINT_HINT, value: draft.baseURL,
         inputMode: 'url', spellCheck: false, autoComplete: 'off', autoFocus, onChange: event => set('baseURL', event.target.value),
       }),
-      h('select', { className: 'bt-select', 'aria-label': t('Protocol'), value: draft.api, onChange: event => set('api', event.target.value) },
+      h('select', { className: 'bt-select', 'aria-label': t('Protocol'), 'data-setting': card ? undefined : 'Protocol', value: draft.api, onChange: event => set('api', event.target.value) },
         PROTOCOLS.map(api => h('option', { key: api, value: api }, PROTOCOL_NAMES[api])))),
-    h('label', { className: 'bt-q-field bt-secret-field' }, h(KeyIcon), h(MaskedInput, { value: draft.key, onChange: value => set('key', value), onEnter: fetchModels, label: t('API key') })),
+    h('label', { className: 'bt-q-field bt-secret-field', 'data-setting': card ? undefined : 'API key' }, h(KeyIcon), h(MaskedInput, { value: draft.key, onChange: value => set('key', value), onEnter: fetchModels, label: t('API key') })),
     h('div', { className: 'bt-endpoint-models-head' },
       h('span', { className: 'bt-secret-edit-label' }, t('Models')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: asking || !hasEndpoint, onClick: fetchModels }, asking ? t('Asking…') : t('Fetch models'))),
-    h(ModelPicker, { models: found, picked, onPick: setPicked, typed, onType: setTyped }),
+    h(ModelPicker, { models: found, picked, onPick: setPicked, typed, onType: setTyped, setting: card ? undefined : 'Model ids' }),
     h('details', { className: 'bt-endpoint-more' },
       h('summary', null, t('More options')),
       h('div', { className: 'bt-endpoint-pair' },
-        h('input', { className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name (optional)'), value: draft.name, autoComplete: 'off', onChange: event => set('name', event.target.value) }),
+        h('input', { className: 'bt-input', 'aria-label': t('Name'), 'data-setting': card ? undefined : 'Provider name', placeholder: t('Name (optional)'), value: draft.name, autoComplete: 'off', onChange: event => set('name', event.target.value) }),
         h('input', {
-          className: 'bt-input', 'aria-label': t('Context window (tokens)'), placeholder: t('Context window (tokens)'), value: draft.contextWindow,
+          className: 'bt-input', 'aria-label': t('Context window (tokens)'), 'data-setting': card ? undefined : 'Context window (tokens)', placeholder: t('Context window (tokens)'), value: draft.contextWindow,
           inputMode: 'numeric', autoComplete: 'off', onChange: event => set('contextWindow', event.target.value.replace(/\D+/g, '')),
         })),
       h('div', { className: 'bt-set-hint' }, t('The context window goes to the models whose endpoint does not tell it.'))),

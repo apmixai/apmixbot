@@ -75,6 +75,7 @@ test('apply registers listeners, tools, and effects in a fixed order', (t) => {
     'on approval/request (prepend)',
     'on agent/inbox/discarded',
     'on session/event',
+    'on agent/status',
     'effect apmixbot: resume interrupted turns',
     'effect apmixbot: memory section',
     'prompt bot-memory 645',

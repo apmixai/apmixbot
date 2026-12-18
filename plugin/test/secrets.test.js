@@ -102,7 +102,7 @@ function start() {
   }
   const delivered = []
   ctx.sessionController = {
-    resolveAgent: async sessionId => ({ agent: { session: {}, followup: message => delivered.push({ sessionId, text: message.content[0].text, source: message.source }) } }),
+    resolveAgent: async sessionId => ({ agent: { session: { id: sessionId }, followup: message => delivered.push({ sessionId, text: message.content[0].text, source: message.source }) } }),
   }
   ctx.sessions = { flush: async () => {} }
   ctx.workspaceRegistry = { archiveSession: async () => {} }

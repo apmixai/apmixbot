@@ -1,5 +1,5 @@
 import { createElement as h, useMemo, useState } from 'react'
-import { t } from './i18n.js'
+import { dateLocale, t } from './i18n.js'
 
 // A message past FOLD_AT shows folded: its first lines, then "Show all". A Bot's reply in
 // its own chat is what the user reads, so it folds only past FOLD_HUGE, where rendering
@@ -58,7 +58,7 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
   // A message kept only in part folds whatever the length of its start.
   const preview = useMemo(() => (live ? null : foldPreview(text, cut ? ALWAYS : limit, markdown)), [text, live, limit, markdown, cut])
   if (preview === null) return { shown: text, control: null }
-  const count = (cut ? whole.length : text.length).toLocaleString()
+  const count = (cut ? whole.length : text.length).toLocaleString(dateLocale())
   if (!open) {
     const show = async () => {
       setOpen(true)
@@ -70,7 +70,7 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
   }
   const loaded = typeof read?.text === 'string' ? read : undefined
   const note = !cut || read === undefined || read === 'loading' || loaded?.whole ? null
-    : loaded !== undefined && loaded.text.length > text.length ? t('Showing the first {count} characters', { count: loaded.text.length.toLocaleString() })
+    : loaded !== undefined && loaded.text.length > text.length ? t('Showing the first {count} characters', { count: loaded.text.length.toLocaleString(dateLocale()) })
       : t('Only the start of this message is kept here')
   return {
     shown: loaded?.text ?? text,

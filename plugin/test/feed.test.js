@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { apply } from '../index.js'
+import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -39,7 +39,7 @@ function start({ pages = {}, services = {} } = {}) {
     routes[options.path] = options
     return register(options)
   }
-  apply(ctx, { home })
+  const rt = createRuntime(ctx, { home })
   const call = async (endpoint, payload) => {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -48,7 +48,7 @@ function start({ pages = {}, services = {} } = {}) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, call, stop, routes }
+  return { ctx, rt, call, stop, routes }
 }
 
 // Reads Server-Sent Events off a response, one `{ event, data }` per call.
@@ -122,6 +122,50 @@ test('the live feed tells a window about saves, new chat entries and the reply b
   assert.equal(await next(), undefined)
 })
 
+test('chat pages and the feed show the same safe tables, including turnless sub-calls', async (t) => {
+  const card = value => ({ title: 'Stock', view: { type: 'table', columns: [{ key: 's', label: 'Item' }], rows: [[value]] } })
+  const sub = value => ({ type: 'tool/ptc-dispatch-start', data: { name: 'show_view', subCallId: value, arguments: card(value) } })
+  const user = userMessage('List stock', 10)
+  user.data.source.rpcId = 'im:telegram:internal'
+  const events = [
+    { type: 'turn/start', data: { turn: 7 } },
+    { type: 'tool/call', data: { turn: 7, name: 'show_view', arguments: card('Hidden') } },
+    sub('Private'),
+    { type: 'turn/start', data: { turn: 8 } },
+    user,
+    { type: 'tool/call', data: { turn: 8, name: 'show_view', arguments: JSON.stringify(card('Paper')) } },
+    sub('Tape\n``` @Writer ![image](pic.png) https://example.test/ demo|value'),
+    { type: 'tool/ptc-dispatch', data: { name: 'show_view', arguments: card('Result') } },
+    { type: 'tool/call', data: { turn: 8, name: 'show_view', arguments: { ...card('Refused'), await_reply: true } } },
+  ]
+  const records = events.map((event, seq) => ({ event: { ...event, seq, time: seq } }))
+  const { ctx, rt, call, stop, routes } = start({ pages: { 'm1c:end': { records, hasMore: false } } })
+  t.after(stop)
+  await call('state')
+  rt.redactSecrets = text => text.replaceAll('demo|value', '[masked]')
+  const abort = new AbortController()
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
+  for (const { event } of records) {
+    for (const listener of ctx.listeners.get('session/event')) await listener({ id: 'm1c' }, event)
+  }
+  abort.abort()
+  const feed = []
+  for (let entry = await next(); entry; entry = await next()) if (entry.event === 'message') feed.push(entry.data.item)
+  const { items } = (await call('chat', { botId: 'm1' })).value
+  assert.deepEqual(items.slice(1), feed)
+  assert.deepEqual(feed[0], { kind: 'user', text: 'List stock', time: 4 })
+  assert.equal(feed.length, 3)
+  assert.equal(feed[1].kind, 'view')
+  assert.deepEqual(feed[1].view, card('Paper').view)
+  assert.doesNotMatch(JSON.stringify(feed), /demo|internal|Hidden|Private|Refused/)
+  assert.equal(feed[1].text, '[View card] Stock\n\n| Item |\n| --- |\n| Paper |')
+  const last = feed[2].text
+  assert.match(last, /Tape.*\[masked\]/)
+  assert.doesNotMatch(last, /demo/)
+  assert.ok(last.startsWith('```text\n') && last.endsWith('\n```'))
+  assert.equal(last.slice(3, -3).includes('```'), false)
+})
+
 test('a window that stops reading the feed is dropped', { timeout: 10_000 }, async (t) => {
   const { ctx, call, stop, routes } = start()
   t.after(stop)
@@ -184,4 +228,16 @@ test('without DSH\'s session projections the run-stats endpoint has nothing to s
   t.after(stop)
   await call('state')
   assert.deepEqual(await call('run-stats', { botId: 'm1' }), { ok: true, value: null })
+})
+
+test('viewing statistics does not wake a cold Bot or expose unrelated projections', async (t) => {
+  const { ctx, call, stop } = start({ services: { sessionProjections: {} } })
+  t.after(stop)
+  await call('state')
+  ctx.sessionController.resolveAgent = () => assert.fail('The Bot should stay asleep')
+  ctx.sessionController.projections = async ({ sessionId }) => {
+    assert.equal(sessionId, 'm1c')
+    return { values: { sessionStats: { turns: 4 }, inbox: ['unrelated'] } }
+  }
+  assert.deepEqual(await call('run-stats', { botId: 'm1' }), { ok: true, value: { sessionStats: { turns: 4 } } })
 })

@@ -44,13 +44,48 @@ export function install(rt) {
   // Where `input` leads from `base`, as a real path, the way the engine's working_directory resolves
   // a change; undefined when nothing is there.
   const folderAt = (base, input) => realpath(resolve(base, input)).catch(() => undefined)
-  // Where a Session works: the folder the engine has for it, else the one ApmixBot made it for.
+
+  // Cordis requires a lookup for services outside the plugin's inject list.
+  const service = name => ctx.get?.(name) ?? (Object.hasOwn(ctx, name) ? ctx[name] : undefined)
+  // Only a Session view has the event log workingDirectory.get folds. An observation
+  // already contains the result; a stored header knows only the original folder.
   const sessionFolder = (session) => {
-    const reported = session?.header === undefined ? undefined : ctx.get?.('workingDirectory')?.get?.(session) ?? session.header.cwd
+    const projected = session?.header !== undefined && typeof session.snapshotEvents === 'function'
+      ? service('workingDirectory')?.get?.(session)
+      : session?.projections?.values?.workingDirectory
+    const reported = (projected === null ? service('workingDirectory')?.defaultDirectory : projected) ?? session?.header?.cwd
     if (reported !== undefined) return reported
-    const id = session?.id
+    const id = session?.id ?? session?.header?.id
+    // Today's Bot and group settings say nothing about an earlier part.
+    if (rt.pastOwners?.has(id)) return undefined
     return workDirOf({ botId: rt.selfOf?.(id), roomId: rt.groupOwners?.get(id)?.roomId }) ?? teamFolder()
   }
+
+  // The page cursor and folder come from the same read. An observation's cursor
+  // is inclusive, while a live Session's seq is the next event number.
+  async function readSessionLocation(id, { signal, withFolder = true } = {}) {
+    const read = (session) => {
+      const count = session?.seq ?? session?.eventCount
+      return {
+        throughSeq: session?.cursor ?? (count === undefined ? undefined : count - 1),
+        folder: withFolder ? sessionFolder(session ?? { id }) : undefined,
+      }
+    }
+    const live = ctx.sessions?.get?.(id)
+    if (live !== undefined) return read(live)
+    const query = service('sessionQuery')
+    if (query?.observeSession) {
+      const observation = await query.observeSession(id, { signal, projectionMode: withFolder ? 'all' : 'none' })
+      try {
+        return read(ctx.sessions?.get?.(id) ?? observation)
+      } finally {
+        observation[Symbol.dispose]()
+      }
+    }
+    if (query?.inspectSession) return query.inspectSession(id, read)
+    return read(await service('sessionPersistence')?.stat?.(id, { signal }))
+  }
+  const readSessionFolder = async (id, signal) => (await readSessionLocation(id, { signal })).folder
 
   // The desktop app runs its own the engine and names the user's, which Bots must not write either.
   const dataRoots = () => [rt.dshHome, rt.home].filter(Boolean)
@@ -205,5 +240,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { teamFolder, defaultTeamFolder, workDirOf, sessionFolder, isFolder, real, folderAt, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, folderEndpoint })
+  Object.assign(rt, { teamFolder, defaultTeamFolder, workDirOf, sessionFolder, readSessionLocation, readSessionFolder, isFolder, real, folderAt, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, folderEndpoint })
 }

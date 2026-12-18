@@ -18,6 +18,7 @@ export function install(rt) {
   const works = () => (state.works ??= {})
   // What came back, whole; state.json keeps the start of each.
   const whole = new Map()
+  const heldText = new Map()
   const save = () => void rt.save().catch(() => {})
   const nameOf = id => rt.botOf(id)?.name
 
@@ -36,16 +37,29 @@ export function install(rt) {
 
   // The answer to work `id` is on its way, with `result` from `name`. Returns the work
   // it goes on with. That work keeps waiting until a turn reads the answer (`taken`).
-  function closeWork(id, name, text) {
+  function closeWork(id, name, text, delivery = {}) {
     const work = works()[id]
     if (work === undefined) return undefined
     delete works()[id]
+    heldText.delete(id)
     // What it still waits for comes back to it alone.
     for (const child of Object.values(works())) if (child.parent === id) delete child.parent
     const above = works()[work.parent]
     if (above !== undefined) {
-      above.results.push({ id, name, text: headOf(text, TEXT_KEPT), ...(text.length > TEXT_KEPT ? { length: text.length } : {}) })
-      whole.set(id, text)
+      const result = { id, name, text: headOf(text, TEXT_KEPT) }
+      const length = delivery.length ?? text.length
+      if (length > TEXT_KEPT) {
+        result.length = length
+        // Keep the reference even after the exchange falls off the roster's
+        // short list. A nested answer may be assembled after a restart.
+        if (delivery.files?.length) result.files = delivery.files
+        else if (delivery.exchangeId) {
+          result.exchangeId = delivery.exchangeId
+          result.sessionId = delivery.sessionId
+        }
+        if (text.length === length) whole.set(id, text)
+      }
+      above.results.push(result)
     }
     for (const result of work.results) whole.delete(result.id)
     save()
@@ -54,6 +68,8 @@ export function install(rt) {
   const dropWork = (id) => {
     if (works()[id] === undefined) return
     const { parent } = works()[id]
+    heldText.delete(id)
+    for (const result of works()[id].results) whole.delete(result.id)
     delete works()[id]
     const above = works()[parent]
     if (above !== undefined) above.open = above.open.filter(other => other !== id)
@@ -67,12 +83,22 @@ export function install(rt) {
     save()
   }
 
-  const owns = (botId, workId) => workId !== undefined && works()[workId]?.to === botId
+  const owns = (botId, workId) => botId !== undefined && workId !== undefined && works()[workId]?.to === botId
   const waits = workId => (works()[workId]?.open.length ?? 0) > 0
   function hold(workId, text) {
     const work = works()[workId]
     if (work === undefined || text === '') return
     work.held = headOf(text, TEXT_KEPT)
+    delete work.heldFile
+    heldText.delete(workId)
+    if (text.length > TEXT_KEPT) {
+      heldText.set(workId, text)
+      void rt.attachLong(text, 'Pending answer.txt', TEXT_KEPT).then((long) => {
+        if (!long || works()[workId] !== work || heldText.get(workId) !== text) return
+        work.heldFile = long.files[0]
+        save()
+      })
+    }
     save()
   }
   // Who asked for the work, as the turn that answers a request sees its trigger.
@@ -81,14 +107,21 @@ export function install(rt) {
     return work === undefined ? undefined : { kind: 'bot', role: 'request', exchangeId: workId, senderSessionId: work.from, ...(work.fromRoom ? { senderRoomId: work.fromRoom } : {}) }
   }
   // The answer that goes up: what the Bot said last for this work, then what came back.
-  function answerText(workId, reply, botName) {
+  async function answerText(workId, reply, botName) {
     const work = works()[workId]
-    const said = reply !== '' ? reply : work?.held ?? ''
-    const results = (work?.results ?? []).map(result => {
-      const text = whole.get(result.id) ?? result.text
-      const cut = whole.has(result.id) || result.length === undefined ? '' : `\n[cut at ${TEXT_KEPT} characters by a restart]`
-      return `${result.name}:\n${text}${cut}`
-    })
+    let said = reply || heldText.get(workId)
+    if (!said && work?.heldFile) said = (await rt.fileText(work.heldFile))?.text
+    said ||= work?.held ?? ''
+    const results = []
+    for (const result of work?.results ?? []) {
+      let text = whole.get(result.id) ?? result.text
+      if (result.length > text.length && (result.files || result.exchangeId)) {
+        const stored = await rt.exchangeText({ ...result, id: result.exchangeId })
+        if (stored.whole || stored.text.length > text.length) text = stored.text
+      }
+      const cut = result.length > text.length ? `\n[cut at ${text.length} characters by a restart]` : ''
+      results.push(`${result.name}:\n${text}${cut}`)
+    }
     if (results.length === 0) return said || `${botName} finished without a reply.`
     return [said || `${botName} finished and wrote nothing more.`, `[Handed back to ${botName} for this work]`, ...results].join('\n\n')
   }

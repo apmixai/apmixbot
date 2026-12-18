@@ -370,7 +370,7 @@ function decide(body) {
     if ((ask = /^User: forget\s*:?\s*(.+)$/.exec(userLine)) && tools.has('forget')) return leads ? [tool('forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: recall(?:\s+(.+))?$/.exec(userLine)) && tools.has('recall')) return [tool('recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /capabilities\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /capabilities\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, body.messages, ask[1]))]
     if ((ask = /find own chat\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/what was the briefing/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -442,7 +442,7 @@ function decide(body) {
   if ((order = /^search chat\s+([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^anchor\s+([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^read part\s*(\d+)/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^capabilities\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^capabilities\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, body.messages, order[1]))]
   if ((order = /^find tools\s+(\S+?)\s*:\s*(.*)$/.exec(userText))) {
     return tools.has(FINDER) ? [tool(FINDER, { app: order[1], query: order[2].trim() })] : [text(`${me} has no ${FINDER} tool.`)]
   }
@@ -512,7 +512,10 @@ function decide(body) {
     })]
   }
   if (/^\s*big view/.test(userText) && tools.has('show_view')) {
-    return [tool('show_view', { title: 'A long note', view: { type: 'text', text: 'x'.repeat(7800) }, await_reply: false })]
+    // Each text component has a 2,000 character limit independent of the
+    // 8 KiB budget for the entire card.
+    const children = Array.from({ length: 4 }, () => ({ type: 'text', text: 'x'.repeat(1950) }))
+    return [tool('show_view', { title: 'A long note', view: { type: 'stack', children }, await_reply: false })]
   }
   // Streams slowly, then checks the team: exercises the activity row stepping aside
   // for a streaming reply and coming back for the tool.
@@ -577,8 +580,8 @@ function memoryReview(request) {
   return { changes }
 }
 
-// The MCP tools in this request and the entries of the latest skill catalog, both limited
-// to names that contain `filter`.
+// The engine puts catalogs in reminders. Only the command parser should
+// discard those; discovery needs the latest one, even when it is empty.
 function capabilityReport(me, tools, messages, filter) {
   const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
   const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))

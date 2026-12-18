@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { teamActions } from '../src/client/team-actions.js'
 import { runStatsOf } from '../src/client/text.js'
 
 const texts = values => runStatsOf(values).map(entry => entry.text)
+
+test('the details drawer requests the current Bot statistics and can cancel a stale request', async () => {
+  const { signal } = new AbortController()
+  const actions = teamActions({ call: async (...args) => {
+    assert.deepEqual(args, ['run-stats', { botId: 'writer' }, signal])
+    return { sessionStats: { turns: 2 } }
+  } })
+  assert.deepEqual(texts(await actions.runStats('writer', signal)), ['2 turns'])
+})
 
 test('the figures read as DSH counts them', () => {
   const values = {

@@ -43,6 +43,17 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('a display card in an earlier part uses the existing read-only view renderer', () => {
+  const item = { kind: 'view', title: 'Notes', view: { type: 'text', text: 'Ready' } }
+  const [row] = ChatRows({ items: [item], sessionId: 'b', roster, actions: {} })
+  assert.equal(row.type.name, 'AnsweredView')
+  const [card] = row.type(row.props).children
+  assert.equal(card.props.title, item.title)
+  assert.equal(card.props.view, item.view)
+  assert.equal(card.props.settled, true)
+  assert.equal(card.props.onSubmit, undefined)
+})
+
 test('with the clock, a time separator sits above the first entry and after each pause of half an hour', () => {
   const items = [
     { kind: 'divider', time: 0 },

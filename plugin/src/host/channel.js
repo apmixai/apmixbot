@@ -196,7 +196,14 @@ export function install(rt) {
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           const projections = ctx.get?.('sessionProjections')
           if (projections === undefined) return ok(null)
-          const agent = await rt.resolveAgent(rt.chatOf(bot.id))
+          const sessionId = rt.chatOf(bot.id)
+          const live = ctx.sessions?.get?.(sessionId)
+          if (live) return ok(projections.snapshot(live, RUN_STATS).values)
+          if (ctx.sessionController.projections) {
+            const snapshot = await ctx.sessionController.projections({ sessionId }, signal)
+            return ok(snapshot ? Object.fromEntries(RUN_STATS.map(key => [key, snapshot.values[key]])) : null)
+          }
+          const agent = await rt.resolveAgent(sessionId)
           return ok(projections.snapshot(agent.session, RUN_STATS).values)
         }
         case 'usage':

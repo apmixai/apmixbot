@@ -53,6 +53,29 @@ test('a resumed session suppresses readings before ten minutes and refreshes at 
   assert.equal((await step(decision)).messages.length, 1)
 })
 
+test('channel snapshots stay with their own messages even when the clock is fresh', async (t) => {
+  const { step, message } = setup(t, { events: [reading(NOW - 10)] })
+  const note = { ...message, source: { kind: 'user', rpcId: 'im:slack:opaque', via: 'arbitrary' } }
+  const answer = { ...message, source: { kind: 'user-question-reply', rpcId: 'im:qq:opaque' } }
+  const other = { ...message, source: { kind: 'bot', rpcId: note.source.rpcId } }
+  const result = await step({ kind: 'enter', messages: [note, message, answer, other] })
+  assert.equal(result.messages.length, 6)
+  const [original, first, plain, reply, second, relay] = result.messages
+  assert.equal(original, note)
+  assert.equal(original.content[0].text, 'Hello')
+  assert.equal(plain, message)
+  assert.equal(reply, answer)
+  assert.equal(relay, other)
+  assert.match(first.content[0].text, /Slack/)
+  assert.match(second.content[0].text, /QQ/)
+  for (const snapshot of [first, second]) {
+    assert.equal(snapshot.source.form, 'snapshot')
+    assert.equal(historyEntry({ type: 'user/message', data: snapshot }, false), undefined)
+    assert.doesNotMatch(JSON.stringify(snapshot), /opaque|arbitrary|im:/)
+  }
+  assert.equal(await step(result), result)
+})
+
 test('a long running turn refreshes on a later step', async (t) => {
   const { step } = setup(t, { events: [reading(NOW - 600_000)] })
   assert.equal((await step(undefined, { step: 3 })).messages.length, 2)

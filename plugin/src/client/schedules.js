@@ -136,7 +136,7 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       .then(onDone, (failure) => { setError(hostText(failure?.message ?? String(failure))); setBusy(false) })
   }
   const toggleDay = day => setWeekdays(days => (days.includes(day) ? days.filter(item => item !== day) : [...days, day].sort()))
-  return h('form', { className: 'bt-set-card bt-task-form', onSubmit: submit },
+  return h('form', { className: 'bt-set-card bt-task-form', 'data-setting': 'New task', onSubmit: submit },
     h('label', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Send to'))),
       h('select', { className: 'bt-select bt-task-bot', value: target, onChange: event => setTarget(event.target.value) },
@@ -177,9 +177,10 @@ function AutomationOff({ actions }) {
     actions.openEngineSettings ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: actions.openEngineSettings }, t('Open Engine settings')) : null)
 }
 
-export function SchedulesPage({ roster, actions, start }) {
+export function SchedulesPage({ roster, actions, start, onAvailable }) {
   const view = useSchedules(actions)
   const [adding, setAdding] = useState(Boolean(start))
+  useEffect(() => { if (view) onAvailable?.(view.available) }, [view?.available, onAvailable])
   if (view === null) return h('div', { className: 'bt-set-hint' }, t('Loading…'))
   if (!view.available) return h(AutomationOff, { actions })
   const shown = next => { publish(next); setAdding(false) }
@@ -190,7 +191,7 @@ export function SchedulesPage({ roster, actions, start }) {
   return [
     adding
       ? h(TaskForm, { key: 'form', roster, actions, start, onDone: shown, onCancel: () => setAdding(false) })
-      : h('div', { key: 'add', className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: () => setAdding(true) }, h(PlusIcon), t('New task'))),
+      : h('div', { key: 'add', className: 'bt-actions', 'data-setting': 'New task' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: () => setAdding(true) }, h(PlusIcon), t('New task'))),
     byChat.length === 0 && !adding
       ? h('div', { key: 'none', className: 'bt-set-card' }, h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No scheduled tasks yet.'))))
       : byChat.map(([id, avatar, name, tasks]) => h('section', { key: id, className: 'bt-set-section' },
@@ -204,7 +205,7 @@ export function BotSchedules({ bot, roster, actions }) {
   const view = useSchedules(actions)
   if (view === null) return null
   const tasks = view.available ? view.tasks.filter(task => task.botId === bot.id) : []
-  return h('section', { className: 'bt-set-section' },
+  return h('section', { className: 'bt-set-section', 'data-setting': 'Scheduled tasks' },
     h('h3', null, t('Scheduled tasks')),
     h('div', { className: 'bt-set-card' },
       !view.available

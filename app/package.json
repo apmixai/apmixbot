@@ -1,7 +1,7 @@
 {
   "name": "apmixbot-desktop",
   "productName": "ApmixBot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "ApmixBot desktop app: the ApmixBot team on its own pinned DSH.",
   "author": "ApmixBot",
@@ -49,7 +49,7 @@
     "@apmixbot/dsh-util-time": "0.2.1-rc.2",
     "@apmixbot/dsh-util-workspace-path": "0.2.1-rc.2",
     "@apmixbot/dsh-workflow": "0.2.1-rc.2",
-    "apmixbot": "1.0.0",
+    "apmixbot": "1.0.1",
     "electron-updater": "6.8.10",
     "pnpm": "11.7.0",
     "yaml": "2.9.1"

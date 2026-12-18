@@ -2,8 +2,10 @@
 // triggered, the waiters and inboxes of group rounds, and routing a finished turn's reply.
 //
 // Turn tracking: which turns were triggered by another Bot, and what they said.
+import { channelLabel } from './chat-text.js'
 import { HANDOFF_ACK, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPLY_KIND, SOURCE_KIND } from './constants.js'
 import { absoluteLinks } from './links.js'
+import { needsVerification, observeTool } from './recovery.js'
 import { textOf } from './text.js'
 import { reminderText } from './schedules.js'
 
@@ -77,7 +79,7 @@ export function install(rt) {
   const roomWaiters = new Map()
   /** @type {Map<string, {roomId:string, replies:any[], members:string[], speaking:string|null}>} */
   const roomProgress = new Map()
-  /** @type {Map<string, {text:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
+  /** @type {Map<string, {text:string, via?:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
   const roomInbox = new Map()
   const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
   // Member turns of a group round the user stopped: what they end with stays out of the group.
@@ -124,6 +126,10 @@ export function install(rt) {
     if (value === undefined) delete next[id]
     else next[id] = value
     activity = next
+  }
+  const clearFinishedTurn = (id) => {
+    live.delete(id)
+    setActivity(id, undefined)
   }
   // The newest call still running, a program's sub-calls included, is what the Session
   // is doing.
@@ -184,19 +190,46 @@ export function install(rt) {
   // reply in its Session there while it is still a member. A sender that asked for it
   // while working on another Bot's request goes on with that work when it reads it.
   // `long`: the text as attachLong sends it, when it went as a file.
-  const tellSender = (id, source, text, long) => {
-    const back = rt.roomOf(source.senderRoomId)?.sessions?.[source.senderSessionId]
-    const work = rt.closeWork?.(source.exchangeId, rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot', text)
-    void rt.deliver({
+  const tellSender = (id, source, text, long, checks) => {
+    const parent = state.works?.[source.exchangeId]?.parent
+    return rt.deliver({
       fromId: rt.selfOf(id),
       toId: source.senderSessionId,
-      ...(back ? { sessionId: back } : {}),
+      ...(source.senderRoomId === undefined ? {} : { logicalAddress: `room:${source.senderRoomId}:${source.senderSessionId}` }),
       text: long?.text ?? text,
       ...(long?.length === undefined ? {} : { files: long.files, length: long.length }),
       role: 'reply',
       replyTo: source.exchangeId,
-      ...(work ? { work } : {}),
-    }).catch(error => rt.warn('apmixbot: reply delivery failed: %s', error))
+      ...(state.works?.[parent] ? { work: parent } : {}),
+    }, { ...checks, wholeText: text }).catch(error => rt.warn('apmixbot: reply delivery failed: %s', error))
+  }
+
+  const failedAnswer = (name, failure) => `${name} could not answer your message: its model call failed (${failureLine(failure)}). Tell the user if it matters; do not retry right away.`
+  const stoppedAnswer = name => `${name} was stopped before it could answer your message.`
+
+  // Both the live event and recovery can see the same finished turn. The
+  // claim spans attachment I/O, and admission checks the work one last time.
+  const settling = new Set()
+  async function finishDelegation(id, workId, { reply = '', failure, stopped, verify, current }) {
+    if (!rt.ownsWork(rt.selfOf(id), workId) || settling.has(workId)) return
+    const work = state.works[workId]
+    const name = rt.botOf(work.to)?.name ?? 'The other Bot'
+    const source = rt.workAsker(workId)
+    const valid = () => state.works[workId] === work && (!current || current())
+    if (!valid()) return
+    settling.add(workId)
+    try {
+      let text
+      if (verify) text = `${name}'s work was interrupted during or after tool use. Verify the result before repeating any actions.`
+      else if (failure) text = failedAnswer(name, failure)
+      else if (stopped) text = reply || stoppedAnswer(name)
+      else if (rt.waitsWork(workId)) return rt.holdWork(workId, reply)
+      else text = await rt.answerText(workId, reply, name)
+      const long = text.length > MESSAGE_INLINE_MAX ? await rt.attachLong(text, `Answer from ${name}.txt`) : undefined
+      if (valid()) return await tellSender(id, source, text, long, { canSend: valid, recovering: current !== undefined })
+    } finally {
+      settling.delete(workId)
+    }
   }
 
   // Runs before a deleted Bot leaves the team. Its Sessions stop with it, and the
@@ -216,14 +249,13 @@ export function install(rt) {
       for (const source of held) {
         if (source?.kind === SOURCE_KIND && expectsReply(source) && !answersUser(source)) waiting.set(source.exchangeId, [id, source])
       }
-      live.delete(id)
-      setActivity(id, undefined)
+      clearFinishedTurn(id)
     }
     // Work it was asked for and still waits on, outside any running turn.
     for (const source of rt.forgetBotWork?.(botId) ?? []) {
       if (!waiting.has(source.exchangeId)) waiting.set(source.exchangeId, [rt.chatOf(botId), source])
     }
-    for (const [id, source] of waiting.values()) tellSender(id, source, text)
+    await Promise.all([...waiting.values()].map(([id, source]) => tellSender(id, source, text)))
   }
 
   // A group Session is hidden as a whole, so its turns need no marking. A handoff
@@ -361,6 +393,7 @@ export function install(rt) {
     }
     const entry = liveOf(id)
     if (rt.groupOwners.has(id)) rt.touchRoomTurn?.(id)
+    if (entry.tools) observeTool(entry.tools, event)
     switch (event.type) {
       case 'tool/call': {
         const name = String(event.data?.name ?? '')
@@ -379,11 +412,12 @@ export function install(rt) {
         endCall(id, entry, event.data?.subCallId)
         break
       case 'tool/result':
-        endCall(id, entry, event.data?.callId)
+        endCall(id, entry, event.data?.callId ?? event.data?.message?.source?.callId)
         break
       case 'turn/start':
         setActivity(id, 'thinking')
         entry.turn = event.data.turn
+        entry.tools = {}
         entry.since = event.time ?? Date.now()
         entry.texts = []
         entry.shown = 0
@@ -481,7 +515,8 @@ export function install(rt) {
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
-            queueRoomMessage(id, { text: textOf(event.data.content), ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) })
+            const via = channelLabel(source)
+            queueRoomMessage(id, { text: textOf(event.data.content), inboxId: event.data.id, ...(via ? { via } : {}), ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) })
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.dropKickoff(own)
@@ -520,7 +555,7 @@ export function install(rt) {
         // What the group already saw of the turn is not posted again.
         const texts = entry.texts.slice(entry.shown)
         const shown = entry.shown > 0
-        const { lastText, lastCalled } = entry
+        const { lastText, lastCalled, tools } = entry
         // A turn stopped for a switch goes on in the next part, which answers instead.
         const switched = entry.switched === true
         entry.turn = undefined
@@ -533,10 +568,15 @@ export function install(rt) {
         entry.since = undefined
         entry.tool = undefined
         entry.calls = undefined
+        entry.tools = undefined
         entry.lastText = undefined
         entry.lastCalled = undefined
         const later = entry.later ?? []
         entry.later = []
+        const reason = event.data?.reason
+        // A shutdown leaves a restart note. It isn't a user cancellation and
+        // must not both send a partial answer and resume the same request.
+        if (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed') break
         for (const result of later) {
           void rt.deliver({
             fromId: result.info.senderSessionId,
@@ -550,7 +590,6 @@ export function install(rt) {
             deferred: true,
           }).catch(error => rt.warn('apmixbot: handing back a result failed: %s', error))
         }
-        const reason = event.data?.reason
         const failure = reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined
         if (failure !== undefined) noteTurnFailure(id, failure)
         const held = rt.groupOwners.has(id) ? rt.takeRoomSteps?.(id) ?? '' : ''
@@ -574,11 +613,11 @@ export function install(rt) {
           if (!expectsReply(source) || answersUser(source)) return
           if (failure !== undefined) {
             // The sender was told a reply comes later; without this it would wait forever.
-            tellSender(id, source, `${name} could not answer your message: its model call failed (${failureLine(failure)}). Tell the user if it matters; do not retry right away.`)
+            void tellSender(id, source, failedAnswer(name, failure))
           } else if (reply !== '' || reason?.kind === 'aborted') {
             // A turn stopped before it could answer still owes the sender a line,
             // or it would wait forever for a reply that never comes.
-            tellSender(id, source, reply !== '' ? reply : `${name} was stopped before it could answer your message.`)
+            void tellSender(id, source, reply || stoppedAnswer(name))
           }
         }
         // Work a Bot asked for, also when what came back for it opens the turn: while
@@ -587,14 +626,7 @@ export function install(rt) {
         const finish = (source, reply) => {
           const work = rt.workOf?.(source)
           if (!rt.ownsWork?.(rt.selfOf(id), work)) return answer(source, reply)
-          const asker = rt.workAsker(work)
-          if (failure !== undefined || reason?.kind === 'aborted') return answer(asker, reply)
-          if (rt.waitsWork(work)) return rt.holdWork(work, reply)
-          // With what came back, the answer may pass what one message carries.
-          const text = rt.answerText(work, reply, name)
-          if (text.length <= MESSAGE_INLINE_MAX) return tellSender(id, asker, text)
-          void rt.attachLong(text, `Answer from ${name}.txt`)
-            .then(long => tellSender(id, asker, text, long))
+          void finishDelegation(id, work, { reply, failure, stopped: reason?.kind === 'aborted', verify: needsVerification(tools, reason) })
             .catch(error => rt.warn('apmixbot: answer from %s not sent: %s', name, error))
         }
         // A retried turn answers the same waiter or sender, so this one passes nothing on.
@@ -642,5 +674,5 @@ export function install(rt) {
     }
   })
 
-  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, workView, roomWorkView, turnsView, callDetail, doingOf, stopRoomTurn, releaseBot })
+  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, workView, roomWorkView, turnsView, callDetail, doingOf, stopRoomTurn, releaseBot, finishDelegation, clearFinishedTurn })
 }

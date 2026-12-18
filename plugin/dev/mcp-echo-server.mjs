@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline'
+import manifest from '../package.json' with { type: 'json' }
 
 const send = message => process.stdout.write(`${JSON.stringify(message)}\n`)
 const inputSchema = {
@@ -27,7 +28,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       result = {
         protocolVersion: request.params?.protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: 'apmixbot-echo', version: '1.0.0' },
+        serverInfo: { name: 'apmixbot-echo', version: manifest.version },
       }
       break
     case 'ping':
