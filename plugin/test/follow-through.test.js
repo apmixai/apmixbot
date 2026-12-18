@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { apply } from '../index.js'
+import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { stripWrittenCalls, writesToolCall } from '../src/host/turns.js'
 
@@ -50,7 +50,7 @@ async function start(home) {
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
-  apply(ctx, { home })
+  const rt = createRuntime(ctx, { home })
   let seq = 0
   const emit = (id, type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
@@ -61,7 +61,7 @@ async function start(home) {
   const askApproval = sessionId => ctx.listeners.get('approval/request')[0]({ agent: { session: { id: sessionId } }, toolName: 'pwsh', reason: 'escalate sandbox' }, () => 'from-dsh')
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
   await tool('list_bots', {}, 'a')
-  const host = { ctx, agentOf, emit, tool, call, askApproval, stop: () => ctx.dispose() }
+  const host = { ctx, rt, agentOf, emit, tool, call, askApproval, stop: () => ctx.dispose() }
   started.set(home, [...(started.get(home) ?? []), host])
   return host
 }
@@ -82,9 +82,9 @@ const settle = async (check) => {
   assert.ok(check(), 'condition not reached')
 }
 const text = message => message.content.map(block => block.text ?? '').join('\n')
-const notes = (home) => {
-  try { return JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8')) } catch { return { turns: {}, queued: {} } }
-}
+// Read only after flushNotes: an open reader can block the atomic rename on
+// Windows, and the simulated restart clock does not advance the retry timer.
+const notes = home => JSON.parse(readFileSync(join(home, 'inflight.json'), 'utf8'))
 const inflight = home => notes(home).turns ?? {}
 // A message as the engine would replay it: the turn starts and takes it up.
 const run = (host, sessionId, turn, message) => {
@@ -109,7 +109,7 @@ test('a group turn cut off by a restart is picked up once, and the group is told
   const first = await start(home)
   await openRoomTurn(t, first)
   void first.askApproval('gb')
-  await settle(() => inflight(home).gb?.approval !== undefined)
+  await first.rt.flushNotes()
   assert.deepEqual([inflight(home).gb.botId, inflight(home).gb.roomId, inflight(home).gb.trigger.role], ['b', 'r1', 'room'])
   await first.stop()
 
@@ -122,7 +122,8 @@ test('a group turn cut off by a restart is picked up once, and the group is told
   assert.deepEqual([resumed.source.role, resumed.source.resumed, resumed.source.roomId], ['room', true, 'r1'])
   assert.match(text(resumed), /^\[Group chat "Ops" · picking up after a restart\]/)
   assert.match(text(resumed), /approval to run pwsh \(escalate sandbox\)/)
-  await settle(() => Object.keys(inflight(home)).length === 0)
+  await second.rt.flushNotes()
+  assert.deepEqual(inflight(home), {})
 
   // The group shows the event, and the admin reads it on its next turn.
   second.emit('r1', 'user/message', { content: post.content, source: post.source })
@@ -133,7 +134,8 @@ test('a group turn cut off by a restart is picked up once, and the group is told
 
   // Cut off again while picking it up: the group hears it, and the turn stays stopped.
   run(second, 'gb', 2, resumed)
-  await settle(() => inflight(home).gb?.resumed === true)
+  await second.rt.flushNotes()
+  assert.equal(inflight(home).gb.resumed, true)
   await second.stop()
   const third = await start(home)
   t.mock.timers.tick(3000)
@@ -148,7 +150,8 @@ test('a request cut off by a restart goes on under the same exchange; own-chat w
   const first = await start(home)
   run(first, 'b', 1, { content: [{ type: 'text', text: '[Message from Chief]\nDraft the plan' }], source: { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'x1', senderName: 'Chief', senderSessionId: 'a', hop: 0 } })
   run(first, 'a', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
-  await settle(() => inflight(home).b?.trigger !== undefined && inflight(home).a !== undefined)
+  await first.rt.flushNotes()
+  assert.ok(inflight(home).b.trigger && inflight(home).a)
   await first.stop()
 
   const second = await start(home)
@@ -170,7 +173,8 @@ test('when only ApmixBot restarts, a turn still running or finished meanwhile is
   const first = await start(home)
   run(first, 'b', 1, { content: [{ type: 'text', text: '[Message from Chief]\nDraft the plan' }], source: { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'x1', senderName: 'Chief', senderSessionId: 'a', hop: 0 } })
   run(first, 'a', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
-  await settle(() => inflight(home).b?.trigger !== undefined && inflight(home).a !== undefined)
+  await first.rt.flushNotes()
+  assert.ok(inflight(home).b.trigger && inflight(home).a)
   await first.stop()
 
   // The engine went on: Writer is still at work, and Chief's turn ends before the pick-up.
@@ -178,12 +182,10 @@ test('when only ApmixBot restarts, a turn still running or finished meanwhile is
   second.agentOf('b').status = 'running'
   second.emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   t.mock.timers.tick(3000)
-  // One read per check: two reads can see the old notes and the cleared ones.
-  await settle(() => {
-    const noted = inflight(home)
-    return noted.b?.trigger?.exchangeId === 'x1' && noted.a === undefined
-  })
-  await new Promise(resolve => setImmediate(resolve))
+  await second.rt.flushNotes()
+  const noted = inflight(home)
+  assert.equal(noted.b.trigger.exchangeId, 'x1')
+  assert.equal(noted.a, undefined)
   assert.deepEqual([second.agentOf('a').calls.length, second.agentOf('b').calls.length], [0, 0])
 
   // Writer's turn stays noted, so a real restart still picks it up.
@@ -201,7 +203,9 @@ test('a finished turn leaves nothing to pick up', async (t) => {
   const first = await start(home)
   run(first, 'a', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
   first.emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await settle(() => Object.keys(inflight(home)).length === 0 && existsSync(join(home, 'inflight.json')))
+  await first.rt.flushNotes()
+  assert.ok(existsSync(join(home, 'inflight.json')))
+  assert.deepEqual(inflight(home), {})
   await first.stop()
   const second = await start(home)
   t.mock.timers.tick(3000)
@@ -217,7 +221,8 @@ test('a turn still noted at a restart is picked up only when its Session\'s log 
   const first = await start(home)
   run(first, 'a', 7, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
   run(first, 'b', 4, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
-  await settle(() => inflight(home).a?.turn === 7 && inflight(home).b?.turn === 4)
+  await first.rt.flushNotes()
+  assert.deepEqual([inflight(home).a.turn, inflight(home).b.turn], [7, 4])
   await first.stop()
 
   const second = await start(home)
@@ -245,7 +250,8 @@ test('a turn DSH stops as it shuts down stays noted; one the user stops does not
   run(host, 'b', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
   host.emit('a', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'disposed' } } })
   host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } })
-  await settle(() => inflight(home).a !== undefined && inflight(home).b === undefined)
+  await host.rt.flushNotes()
+  assert.deepEqual(Object.keys(inflight(home)), ['a'])
 })
 
 test('a message a shutdown cancelled is sent again once; one still waiting, taken up or withdrawn is not', async (t) => {
@@ -260,7 +266,8 @@ test('a message a shutdown cancelled is sent again once; one still waiting, take
   // Taken up by a turn, or withdrawn while ApmixBot runs (the user stopped the Bot).
   first.emit('b', 'user/message', { content: notesMessage.content, source: notesMessage.source })
   for (const listener of first.ctx.listeners.get('agent/inbox/discarded')) listener({ message: withdrawn })
-  await settle(() => (notes(home).queued.b ?? []).length === 2)
+  await first.rt.flushNotes()
+  assert.equal(notes(home).queued.b.length, 2)
   await first.stop()
 
   t.mock.timers.enable({ apis: ['setTimeout'] })

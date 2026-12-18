@@ -9,16 +9,26 @@
 // rebuild. Without SQLite, read_own_chat scans the logs as before.
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { channelLabel, isViewCall, tableLine, userLabel, viewTurns } from './chat-text.js'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH } from './constants.js'
 import { excerpt } from './text.js'
 
-const INDEX_VERSION = 3
+const INDEX_VERSION = 4
 const AROUND_LINES = 6
 const SEARCH_TERMS_MAX = 6
 const ANY_TERM_HITS = 50
 const INDEX_TIMEOUT_MS = 120_000
 // A part still gets a few events (a title, a late reply) just after it ends.
 const SEAL_AFTER_MS = 60_000
+
+// A hit late in a message still needs its channel beside the excerpt.
+function chatExcerpt(text, terms, via, max = OWN_CHAT_LINE_MAX) {
+  const label = via ? `${userLabel(via)}: ` : ''
+  const prefix = text.startsWith(label) ? label : ''
+  const body = text.slice(prefix.length)
+  const lower = body.toLowerCase()
+  return prefix + excerpt(body, terms.find(term => lower.includes(term)) ?? '', max - prefix.length)
+}
 
 const likeOf = term => `%${term.replace(/[\\%_]/g, char => `\\${char}`)}%`
 // Each term is a quoted FTS5 phrase when trigrams can match it, else a LIKE filter.
@@ -36,10 +46,10 @@ export function termQuery(terms, sessions, limit, hidden) {
     args.unshift(long.map(term => `"${term.replace(/"/g, '""')}"`).join(' '))
   }
   for (const term of short) {
-    where.push("text LIKE ? ESCAPE '\\'")
-    args.push(likeOf(term))
+    where.push("(text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\')")
+    args.push(likeOf(term), likeOf(term))
   }
-  return { sql: `SELECT text, session, seq, time, who FROM lines WHERE ${where.join(' AND ')} ORDER BY ${long.length > 0 ? 'rank' : 'time DESC'} LIMIT ${limit}`, args }
+  return { sql: `SELECT text, session, seq, time, who, via FROM lines WHERE ${where.join(' AND ')} ORDER BY ${long.length > 0 ? 'rank' : 'time DESC'} LIMIT ${limit}`, args }
 }
 
 export function install(rt) {
@@ -51,8 +61,8 @@ export function install(rt) {
 
   // A Session's events from newest to oldest, also for an archived part.
   async function* eventsBackwards(sessionId, signal, maxPages = HISTORY_PAGES_MAX) {
-    const agent = await rt.resolveAgent(sessionId)
-    const throughSeq = Number(agent.session.seq) - 1
+    const location = await rt.readSessionLocation?.(sessionId, { signal, withFolder: false })
+    const throughSeq = location?.throughSeq ?? Number((await rt.resolveAgent(sessionId)).session.seq) - 1
     let beforeSeq
     for (let pages = 0; throughSeq >= 0 && pages < maxPages; pages += 1) {
       const page = await ctx.sessionController.page({
@@ -61,7 +71,7 @@ export function install(rt) {
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
         maxMessages: HISTORY_PAGE,
       }, signal)
-      const events = page.records.map(record => record.event)
+      const events = viewTurns(page.records.map(record => record.event))
       for (let index = events.length - 1; index >= 0; index -= 1) yield events[index]
       if (!page.hasMore || events.length === 0) return
       beforeSeq = events[0].seq
@@ -85,7 +95,11 @@ export function install(rt) {
           if (fresh) await unlink(indexPath).catch(() => {})
           return createIndex(new DatabaseSync(indexPath))
         } catch (error) {
-          if (fresh) rt.warn('apmixbot: no chat index, read_own_chat scans the logs: %s', error)
+          // Only SQLITE_CORRUPT and SQLITE_NOTADB justify replacing a file.
+          if (fresh || ![11, 26].includes(error.errcode)) {
+            rt.warn('apmixbot: no chat index, read_own_chat scans the logs: %s', error)
+            return null
+          }
         }
       }
       return null
@@ -103,21 +117,36 @@ export function install(rt) {
   function createIndex(db) {
     try {
       db.exec('PRAGMA journal_mode = WAL')
-      if (db.prepare('PRAGMA user_version').get().user_version !== INDEX_VERSION) {
-        db.exec(`
-          DROP TABLE IF EXISTS lines;
-          DROP TABLE IF EXISTS marks;
-          CREATE VIRTUAL TABLE lines USING fts5(text, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, tokenize = 'trigram');
-          CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, keep INTEGER NOT NULL, sealed INTEGER NOT NULL, turn INTEGER NOT NULL);
-          PRAGMA user_version = ${INDEX_VERSION};`)
+      const version = db.prepare('PRAGMA user_version').get().user_version
+      if (version !== INDEX_VERSION) {
+        if (version !== 0 && version !== 3) throw new Error(`unsupported chat index version ${version}`)
+        // FTS5 cannot add a column. Keep even sealed and unavailable parts
+        // searchable while their labels and tables catch up from the logs.
+        db.exec('BEGIN')
+        if (version === 3) {
+          db.exec(`ALTER TABLE lines RENAME TO old_lines;
+            ALTER TABLE marks ADD COLUMN backfill INTEGER NOT NULL DEFAULT 1;`)
+        } else {
+          db.exec('CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, keep INTEGER NOT NULL, sealed INTEGER NOT NULL, turn INTEGER NOT NULL, backfill INTEGER NOT NULL)')
+        }
+        db.exec("CREATE VIRTUAL TABLE lines USING fts5(text, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, via, tokenize = 'trigram')")
+        if (version === 3) {
+          db.exec(`INSERT INTO lines (rowid, text, session, seq, time, who) SELECT rowid, text, session, seq, time, who FROM old_lines;
+            DROP TABLE old_lines;`)
+        }
+        db.exec(`PRAGMA user_version = ${INDEX_VERSION}; COMMIT`)
       }
       return {
         db,
-        mark: db.prepare('SELECT through, keep, sealed, turn FROM marks WHERE session = ?'),
-        setMark: db.prepare('INSERT OR REPLACE INTO marks (session, through, keep, sealed, turn) VALUES (?, ?, ?, ?, ?)'),
-        insert: db.prepare('INSERT INTO lines (text, session, seq, time, who) VALUES (?, ?, ?, ?, ?)'),
-        before: db.prepare('SELECT text, session, seq, time, who FROM lines WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
-        from: db.prepare('SELECT text, session, seq, time, who FROM lines WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
+        mark: db.prepare('SELECT through, keep, sealed, turn, backfill FROM marks WHERE session = ?'),
+        setMark: db.prepare('INSERT OR REPLACE INTO marks (session, through, keep, sealed, turn, backfill) VALUES (?, ?, ?, ?, ?, 0)'),
+        insert: db.prepare('INSERT INTO lines (text, session, seq, time, who, via) VALUES (?, ?, ?, ?, ?, ?)'),
+        ids: db.prepare('SELECT rowid, seq FROM lines WHERE session = ?'),
+        label: db.prepare("UPDATE lines SET via = ? WHERE rowid = ? AND who = 'user'"),
+        table: db.prepare("UPDATE lines SET text = ?, who = 'view' WHERE rowid = ? AND who = 'you'"),
+        hide: db.prepare("DELETE FROM lines WHERE rowid = ? AND who = 'you'"),
+        before: db.prepare('SELECT text, session, seq, time, who, via FROM lines WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
+        from: db.prepare('SELECT text, session, seq, time, who, via FROM lines WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
       }
     } catch (error) {
       db.close()
@@ -138,16 +167,23 @@ export function install(rt) {
     if (running) return running
     const job = (async () => {
       const mark = index.mark.get(part.sessionId)
-      if (mark?.sealed) return
+      if (mark?.sealed && !mark.backfill) return
       const through = mark?.through ?? -1
+      const floor = mark?.backfill ? -1 : through
+      const gap = () => new Error(`the history of ${part.sessionId} came back with a gap`)
       const events = []
+      let oldest
       for await (const event of eventsBackwards(part.sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), Infinity)) {
-        if (event.seq <= through) break
-        events.push(event)
+        if (event.seq <= floor) break
+        if (oldest === undefined ? event.seq < through : event.seq !== oldest - 1) throw gap()
+        oldest = event.seq
+        if (event.seq > through || isViewCall(event) || (event.type === 'user/message' && channelLabel(event.data?.source))) events.push(event)
       }
-      if (events.length > 0 && events.at(-1).seq !== through + 1) throw new Error(`the history of ${part.sessionId} came back with a gap`)
+      if ((oldest ?? through + 1) !== floor + 1) throw gap()
       events.reverse()
       if (index !== chatIndex) return
+      const hidden = new Set(rt.state?.exchangeTurns?.[part.sessionId] ?? [])
+      const ids = events[0]?.seq <= through ? new Map(index.ids.all(part.sessionId).map(row => [row.seq, row.rowid])) : undefined
       let keep = mark ? mark.keep === 1 : false
       let turn = mark?.turn ?? -1
       const seal = part.endedAt !== undefined && Date.now() - part.endedAt > SEAL_AFTER_MS
@@ -155,16 +191,24 @@ export function install(rt) {
       try {
         let last = through
         for (const event of events) {
+          const entry = rt.historyEntry(event, false, { hidden, redact: rt.redactSecrets })
+          if (event.seq <= through) {
+            const id = ids.get(event.seq)
+            if (id === undefined) continue
+            if (entry?.via) index.label.run(entry.via, id)
+            else if (entry?.table) index.table.run(entry.text, id)
+            else if (entry === undefined && isViewCall(event)) index.hide.run(id)
+            continue
+          }
           last = event.seq
           if (event.type === 'turn/start') turn = event.seq
-          const entry = rt.historyEntry(event, false)
           if (entry === undefined) continue
           if (entry.answer) {
-            if (keep) index.insert.run(entry.text, part.sessionId, event.seq, event.time ?? 0, 'you')
+            if (keep) index.insert.run(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.table ? 'view' : 'you', null)
             continue
           }
           keep = entry.keepAnswers
-          if (entry.text !== '') index.insert.run(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who)
+          if (entry.text !== '') index.insert.run(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, entry.via ?? null)
         }
         index.setMark.run(part.sessionId, last, keep ? 1 : 0, seal ? 1 : 0, turn)
         index.db.exec('COMMIT')
@@ -183,10 +227,11 @@ export function install(rt) {
     return `${parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''}#${row.seq}`
   }
   const rowLine = (parts, row, terms = [], max = OWN_CHAT_LINE_MAX) => {
-    const lower = row.text.toLowerCase()
-    const wanted = terms.find(term => lower.includes(term)) ?? ''
-    const text = row.who === 'user' ? `User: ${row.text}` : row.who === 'you' ? `You: ${row.text}` : row.text
-    return `[${anchorOf(parts, row)} · ${rt.clock(row.time)}] ${excerpt(text, wanted, max)}`
+    const stamp = `[${anchorOf(parts, row)} · ${rt.clock(row.time)}]`
+    if (row.who === 'view') return `${stamp} ${tableLine(rt.redactSecrets?.(row.text) ?? row.text)}`
+    const raw = row.who === 'user' ? `${userLabel(row.via)}: ${row.text}` : row.who === 'you' ? `You: ${row.text}` : row.text
+    const text = row.via ? rt.redactSecrets?.(raw) ?? raw : raw
+    return `${stamp} ${chatExcerpt(text, terms, row.via, max)}`
   }
 
   // Every part, caught up. Asked from the current part, the turn that asks is left out
@@ -196,7 +241,10 @@ export function install(rt) {
     if (index === null) return { index }
     const parts = rt.partsOf(botId)
     // A part that cannot be read now is searched as far as it was indexed.
-    for (const part of parts) await catchUp(index, part).catch(error => rt.warn('apmixbot: indexing %s failed: %s', part.sessionId, error))
+    for (const part of parts) {
+      await catchUp(index, part).catch(error => rt.warn('apmixbot: indexing %s failed: %s', part.sessionId, error))
+      if (index !== chatIndex) return { index: null }
+    }
     const turn = askingId !== undefined && askingId === parts.at(-1)?.sessionId ? index.mark.get(askingId)?.turn : undefined
     return { index, parts, hidden: turn === undefined || turn < 0 ? undefined : { session: askingId, from: turn } }
   }
@@ -206,7 +254,7 @@ export function install(rt) {
   async function searchOwnChat(botId, query, { askingId, limit = OWN_CHAT_SEARCH } = {}) {
     const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, SEARCH_TERMS_MAX)
     const { index, parts, hidden } = await indexedParts(botId, askingId)
-    if (index === null) return { lines: await scanOwnChat(botId, query, limit), every: true }
+    if (index === null) return { lines: await scanOwnChat(botId, terms, limit, askingId), every: true }
     const sessions = parts.map(part => part.sessionId)
     const run = (wanted, max) => {
       const { sql, args } = termQuery(wanted, sessions, max, hidden)
@@ -234,7 +282,7 @@ export function install(rt) {
   // The latest messages across all parts, oldest first.
   async function latestOwnChat(botId, { askingId, limit = OWN_CHAT_READ } = {}) {
     const { index, parts, hidden } = await indexedParts(botId, askingId)
-    if (index === null) return scanOwnChat(botId, '', limit)
+    if (index === null) return scanOwnChat(botId, [], limit, askingId)
     const rows = []
     for (const part of [...parts].reverse()) {
       const below = hidden?.session === part.sessionId ? hidden.from : Number.MAX_SAFE_INTEGER
@@ -260,15 +308,17 @@ export function install(rt) {
 
   // Without the index: what the user, other Bots, and the Bot itself said, across all
   // parts, oldest first, by reading the logs.
-  async function scanOwnChat(botId, query, limit) {
-    const wanted = query.toLowerCase()
+  async function scanOwnChat(botId, terms, limit, askingId) {
     const parts = rt.partsOf(botId)
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const lines = []
     for (const part of [...parts].reverse()) {
-      for await (const line of rt.partLines(part.sessionId, signal)) {
-        if (wanted !== '' && !line.text.toLowerCase().includes(wanted)) continue
-        lines.push(`[${parts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(line.text, wanted)}`)
+      const skipTurn = part === parts.at(-1) && part.sessionId === askingId
+      for await (const line of rt.partLines(part.sessionId, signal, { tables: true, skipTurn })) {
+        const lower = line.text.toLowerCase()
+        if (!terms.every(term => lower.includes(term))) continue
+        const text = line.table ? line.text : chatExcerpt(line.text, terms, line.via)
+        lines.push(`[${parts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${text}`)
         if (lines.length >= limit) break
       }
       if (lines.length >= limit) break

@@ -51,6 +51,15 @@ async function startMock(t) {
   })
 }
 
+test('the mock reads the latest skill catalog without treating a reminder as a command', async (t) => {
+  const url = await startMock(t)
+  const catalog = entries => ({ role: 'user', content: `<system-reminder>\n<available_skills>\n${entries}\n</available_skills>\n</system-reminder>` })
+  const messages = [{ role: 'user', content: 'capabilities demo' }, catalog('- `demo`: Check a draft')]
+  assert.match((await call(url, messages)).text, /skills demo \(Check a draft\)$/)
+  messages.push(catalog(''))
+  assert.match((await call(url, messages)).text, /skills none$/)
+})
+
 // "long task N [K]" adds about K×1000 characters per step, defaulting to 4. A missing K once
 // parsed as NaN, so every step after the opener silently sent no text block.
 test('long task writes text on every step when the step size is left out', async (t) => {

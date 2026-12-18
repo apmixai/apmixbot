@@ -299,7 +299,7 @@ export function install(rt) {
 
   ctx.effect(() => () => {
     stopped = true
-    return writing.finally(() => lock.release())
+    return Promise.all([writing, rt.flushNotes?.()]).finally(() => lock.release())
   }, 'apmixbot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -391,6 +391,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     state, load, save, refresh, readOnly, own,
+    ownsTeam: () => readOnly() === undefined && (lockBroken || lock.owns()),
     botOf, roomOf, isMain, chatOf, selfOf, isBotSession,
     chatOwners, groupOwners, pastOwners,
     groupSessionsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { termQuery } from '../src/host/chat-index.js'
-import { canonicalHeadings, cardText, historyEntry, questionReply, readReply, replyText } from '../src/host/parts.js'
+import { canonicalHeadings, cardText, historyEntry, questionReply, readReply, replyText, viewCardText } from '../src/host/parts.js'
 
 test('cardText shows a question card as the user saw it', () => {
   const card = { question: ' Start where? ', detail: 'pick one', options: [{ label: 'Plan' }, { label: ' ' }, { label: 'Draft' }] }
@@ -35,15 +35,63 @@ test('historyEntry keeps answers, user and Bot messages, and skips setup', () =>
   assert.equal(historyEntry(said('time: now', { kind: 'plugin' }), false), undefined)
 })
 
+const viewCall = args => ({ type: 'tool/call', data: { name: 'show_view', turn: 2, arguments: args } })
+const columns = ['Plant', 'Pots', 'Watered', 'Note'].map(label => ({ key: label.toLowerCase(), label }))
+
+test('table history covers nested and interactive views without changing compact handoffs', () => {
+  const table = { type: 'table', columns, rows: [['Mint', 0, false, null], ['Cress\n| basil', 3, true, { tray: 5 }], ['Fern']] }
+  const view = { type: 'stack', children: { item: [
+    ...Array.from({ length: 9 }, () => ({ type: 'text', text: 'Section' })),
+    { type: 'stack', children: [table, { type: 'confirm', id: 'ok' }] },
+  ] } }
+  const call = viewCall(JSON.stringify({ title: ' Balcony ', view }))
+  const { text } = historyEntry(call, false)
+  assert.ok(text.includes('| Plant | Pots | Watered | Note |'))
+  assert.ok(text.includes('| Mint | 0 | false |  |'))
+  assert.ok(text.includes('| Cress \\| basil | 3 | true | {"tray":5} |'))
+  assert.ok(text.includes('| Fern |  |  |  |'))
+  assert.doesNotMatch(text, /\[object Object\]/)
+  assert.doesNotMatch(historyEntry(call, false, { compact: true }).text, /Mint/)
+  assert.equal(viewCardText({ title: 'Pot count', view: table }), '[View card] Pot count\ntable: Plant/Pots/Watered/Note')
+  assert.equal(historyEntry(call, true), undefined)
+  assert.equal(historyEntry(call, false, { hidden: new Set([2]) }), undefined)
+  for (const args of ['{', { title: 'Bad', view: { ...table, rows: [2] } }, { title: 'Bad', view: table, await_reply: true }, { title: 'Bad', view, await_reply: false }]) {
+    assert.equal(historyEntry(viewCall(args), false), undefined)
+  }
+})
+
+test('a large card cuts only between rows and counts the missing rows across stacks', () => {
+  const rows = Array.from({ length: 25 }, (_, i) => [`box-${i}`, 1, true, 'Z'.repeat(125)])
+  const table = { type: 'table', columns, rows }
+  const view = { type: 'stack', children: [table, table] }
+  const { text } = historyEntry(viewCall({ title: 'Trays', view }), false)
+  const kept = text.split('\n').filter(line => line.startsWith('| box-'))
+  assert.ok(text.length <= 6000)
+  assert.ok(kept.length > 25 && kept.every(line => line.endsWith(`${'Z'.repeat(125)} |`)))
+  assert.ok(text.endsWith(`(omitted ${50 - kept.length} rows)`))
+})
+
+test('only a tagged user or card reply carries a known channel name', () => {
+  const source = { kind: 'user', via: 'not a label', rpcId: 'im:feishu:unlisted:request' }
+  const entry = historyEntry(said('Continue', source), false)
+  assert.equal(entry.via, 'Feishu / Lark')
+  assert.equal(entry.text, 'Continue')
+  assert.doesNotMatch(JSON.stringify(entry), /unlisted|request|not a label/)
+  for (const rpcId of ['im:slack:', 'im:qq', 'im:slack :id', 'im:bot:id', 'im:constructor:id', 'other:telegram:id', 'im:qq:line\nbreak', ['im:slack:id']]) {
+    assert.equal(historyEntry(said('Continue', { ...source, rpcId }), false).via, undefined)
+  }
+  assert.equal(historyEntry(said('Continue', { ...source, kind: 'bot' }), false).via, undefined)
+})
+
 test('termQuery matches long words with FTS5 and short ones with LIKE', () => {
   const sessions = ['s1', 's2']
   assert.deepEqual(termQuery(['needle', 'a"b"c'], sessions, 20), {
-    sql: 'SELECT text, session, seq, time, who FROM lines WHERE lines MATCH ? AND session IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 20',
+    sql: 'SELECT text, session, seq, time, who, via FROM lines WHERE lines MATCH ? AND session IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 20',
     args: ['"needle" "a""b""c"', '["s1","s2"]'],
   })
   assert.deepEqual(termQuery(['go', '5%'], sessions, 5, { session: 's2', from: 40 }), {
-    sql: "SELECT text, session, seq, time, who FROM lines WHERE session IN (SELECT value FROM json_each(?)) AND NOT (session = ? AND seq >= ?) AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' ORDER BY time DESC LIMIT 5",
-    args: ['["s1","s2"]', 's2', 40, '%go%', '%5\\%%'],
+    sql: "SELECT text, session, seq, time, who, via FROM lines WHERE session IN (SELECT value FROM json_each(?)) AND NOT (session = ? AND seq >= ?) AND (text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\') AND (text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\') ORDER BY time DESC LIMIT 5",
+    args: ['["s1","s2"]', 's2', 40, '%go%', '%go%', '%5\\%%', '%5\\%%'],
   })
 })
 
