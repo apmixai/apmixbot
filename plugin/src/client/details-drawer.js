@@ -50,13 +50,13 @@ function RunStats({ bot, part, running, actions }) {
   const [values, setValues] = useState(null)
   useEffect(() => {
     if (!actions.runStats) return undefined
-    let current = true
-    actions.runStats(bot.id).then(
-      (next) => { if (current) setValues(next) },
+    const controller = new AbortController()
+    actions.runStats(bot.id, controller.signal).then(
+      (next) => { if (!controller.signal.aborted) setValues(next) },
       // The line stays as it was until the next read works.
       () => {},
     )
-    return () => { current = false }
+    return () => controller.abort()
   }, [bot.id, part, running])
   const shown = runStatsOf(values)
   if (shown.length === 0) return null
@@ -201,11 +201,11 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
-  const share = () => {
-    void navigator.clipboard?.writeText(transcript).then(() => {
+  const share = async () => {
+    if (await run(navigator.clipboard.writeText(transcript))) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1600)
-    })
+    }
   }
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
   if ((bot || room) && view === 'settings') {
@@ -223,7 +223,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     bot && roster.browser === true && actions.openBrowser
       ? h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Open browser'), title: t("Open this Bot's browser"), onClick: () => actions.openBrowser(sessionId) }, h(GlobeIcon))
       : null,
-    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': copied ? t('Copied conversation') : t('Share conversation'), title: copied ? t('Copied') : t('Copy conversation as Markdown'), onClick: share }, copied ? h('span', { key: 'copied', className: 'bt-pop-in' }, '✓') : h(ShareIcon)) : null,
+    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': copied ? t('Copied conversation') : t('Share conversation'), title: copied ? t('Copied') : t('Copy conversation as Markdown'), disabled: !transcript || !globalThis.navigator?.clipboard?.writeText, onClick: share }, copied ? h('span', { key: 'copied', className: 'bt-pop-in' }, '✓') : h(ShareIcon)) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
@@ -261,7 +261,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
       errorLine,
       room && tab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, openSettings: () => setView('settings') }) : null,
       bot && tab === 'details' ? [
-        h(RunStats, { key: 'stats', bot, part, running, actions }),
+        h(RunStats, { key: `stats:${part}`, bot, part, running, actions }),
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
           h(ModelMenu, { bot, roster, actions, run, wide: true }),

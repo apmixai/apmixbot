@@ -139,9 +139,9 @@ export function CapabilitiesPage({ roster, actions, run }) {
     void run(actions.deleteCapability(item.name))
   }
   return h('section', { className: 'bt-set-section' },
-    h('h3', null, t('Shared capabilities')),
+    h('h3', { 'data-setting': 'Shared capabilities' }, t('Shared capabilities')),
     h('div', { className: 'bt-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: startNew }, t('Add capability'))),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-setting': 'Add capability', onClick: startNew }, t('Add capability'))),
     draft ? h(CapabilityForm, { draft, setDraft, items, actions, onClose: () => setDraft(null) }) : null,
     h('div', { className: 'bt-set-card bt-connectors-card' },
       items.length === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No capabilities saved')))
