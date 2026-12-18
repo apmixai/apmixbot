@@ -9,6 +9,7 @@
 // Every result says which path answered it; when both fail, the error tells the model not to
 // guess. Independent of the Bot team code in index.js.
 import { WebError } from '@apmixbot/dsh-web'
+import manifest from './package.json' with { type: 'json' }
 
 export const name = 'web-search-auto'
 export const inject = ['web']
@@ -23,7 +24,7 @@ export const DEFAULTS = Object.freeze({
   fallbackTimeoutMs: 15_000,
 })
 
-const USER_AGENT = 'apmixbot/0.2.0'
+const USER_AGENT = `${manifest.name}/${manifest.version}`
 const SNIPPET_CHARS = 500
 const PROMPT = query => `Perform a web search for the query: ${query}`
 

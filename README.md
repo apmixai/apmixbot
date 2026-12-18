@@ -7,7 +7,7 @@
 
 # ApmixBot
 
-![version](https://img.shields.io/badge/version-v1.0.0-red) ![license](https://img.shields.io/badge/license-Apache_2.0-black)
+![version](https://img.shields.io/badge/version-v1.0.1-red) ![license](https://img.shields.io/badge/license-Apache_2.0-black)
 
 ApmixBot is a team of AI bots: you create your own bots, then talk and work with them. It runs as a desktop app for Windows and macOS, or in Docker on a server or NAS. It works with any OpenAI- or Anthropic-compatible model API: you enter the endpoint and the API key in the app.
 
