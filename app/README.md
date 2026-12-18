@@ -105,10 +105,11 @@ A new version reaches the installed apps when its GitHub release is published on
 - On Windows the app updates itself with electron-updater. At its start and every 4 hours it reads `latest.yml` of the newest release, downloads the installer in the background and checks its sha512. A dialog then asks whether to restart now; otherwise the installer runs when the app quits. The checks start before the Host, so that a version whose Host does not start can still update.
 - On macOS the app checks the releases at start and every 4 hours and asks once per version, after that release's zip for this Mac is attached. Download opens the release page; the app does not install the update itself.
 
-`scripts/check-update.mjs` checks the update of a packaged app with a local feed:
+`scripts/check-update.mjs` checks the update of a packaged app with a local feed. The script supplies the feed address at runtime. Build the test update in a disposable checkout after packaging the current version:
 
 ```sh
-npx electron-builder --publish never -c.extraMetadata.version=<next version> -c.directories.output=dist-next -c.publish.provider=generic -c.publish.url=http://127.0.0.1/   # the feed
+npm run set-version -- <next-version>
+npm run dist -- -c.directories.output=dist-next
 node scripts/check-update.mjs "dist-pack/win-unpacked/ApmixBot.exe" dist-next --kill
 ```
 
