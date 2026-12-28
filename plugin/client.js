@@ -11162,9 +11162,8 @@ function botHint(update) {
   if (update.enabled === false) return t("Update checks are off.");
   if (update.source === "path") return t("Installed from a local folder; update it there.");
   if (!update.checkedAt) return null;
-  if (!update.latest && update.source !== "registry") return t("Updates are not offered for this install.");
-  const checked = t("Checked {time}", { time: whenText(update.checkedAt) });
-  return `${update.latest ? t("Up to date") : t("Could not check for updates.")} · ${checked}`;
+  if (!update.latest) return t("Updates are not offered for this install.");
+  return `${t("Up to date")} · ${t("Checked {time}", { time: whenText(update.checkedAt) })}`;
 }
 var linkProps = (href) => ({ className: "bt-soft bt-soft-sm bt-about-link", href, target: "_blank", rel: "noopener noreferrer" });
 function AboutPage({ useUpdate, actions, run, Section, Row: Row3 }) {

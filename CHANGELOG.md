@@ -2,6 +2,19 @@
 
 ApmixBot's changes, newest first.
 
+## 1.0.2
+
+A security update. On 28 December 2026 an unknown account took the names `apmixbot` and `@apmixbot/*` on npm, where ApmixBot never published anything.
+
+### Fixed
+
+- **Plugins** no longer offers the Codex and Claude Code subagents. ApmixBot never contained them, so switching one on would have downloaded it from npm under a name that is not ours.
+- ApmixBot refuses to install `apmixbot` or an `@apmixbot/*` package from a registry, and undoes the install of a plugin that brings one along.
+
+### Removed
+
+- The plugin's update check on npm, and its `updateRegistry` option. The desktop app, the Docker image and versioned GitHub installs update as before.
+
 ## 1.0.0
 
 The first ApmixBot release.

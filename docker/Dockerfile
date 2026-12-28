@@ -13,7 +13,7 @@ RUN corepack enable \
     && COREPACK_NPM_REGISTRY="$NPM_REGISTRY" pnpm config set registry "$NPM_REGISTRY" --global
 
 WORKDIR /opt/apmixbot
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY engine/ engine/
 COPY plugin/ plugin/
 COPY app/package.json app/package.json

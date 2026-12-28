@@ -24,14 +24,11 @@ export function withVersion(files, version) {
   const next = structuredClone(files)
   next['package.json'].version = version
   next['plugin/package.json'].version = version
-  // The app names the plugin by its exact version, which is how npm links the one of this checkout.
-  for (const manifest of [next['app/package.json'], next['package-lock.json'].packages.app]) {
-    manifest.version = version
-    manifest.dependencies.apmixbot = version
-  }
+  next['app/package.json'].version = version
   const lock = next['package-lock.json']
   lock.version = version
   lock.packages[''].version = version
+  lock.packages.app.version = version
   lock.packages.plugin.version = version
   return next
 }

@@ -7,11 +7,12 @@ import { cleanVersion, install, newer, repoSlug, sourceOf } from '../src/host/up
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve() }
+const LATEST = 'https://api.github.com/repos/example/apmixbot/releases/latest'
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
 
 // The update module alone, on a stub plugin manager and a scripted fetch.
-function start({ source, registries, answers = {}, result = { application: 'restart-required' }, config = {}, profileDir }) {
+function start({ source, answers = {}, result = { application: 'restart-required' }, config = {}, profileDir }) {
   const fetched = []
   const installs = []
   const warnings = []
@@ -24,7 +25,6 @@ function start({ source, registries, answers = {}, result = { application: 'rest
   }
   const pluginManager = {
     listBundles: async () => [{ name: 'other', source: 'other@^1.0.0' }, ...(source === undefined ? [] : [{ name: PKG.name, source }])],
-    registries: async () => registries ?? { registry: null, fallbackRegistries: ['https://registry.mirror.example/'], resolved: 'https://registry.npmjs.org/' },
     installBundle: async (spec, options) => { installs.push([spec, options]); return typeof result === 'function' ? result() : result },
   }
   const rt = {
@@ -63,43 +63,29 @@ test('the install source decides where a newer version is looked for', () => {
   assert.deepEqual(sourceOf(undefined), { kind: 'unknown' })
 })
 
-test('a registry install finds the newest version on the next registry and installs it from there', async () => {
+// ApmixBot publishes nothing on npm, so a newer "apmixbot" there is someone else's package.
+test('a copy installed from a registry is offered no update, and no registry is asked', async () => {
   const { rt, fetched, installs } = start({
     source: `${PKG.name}@^${PKG.version}`,
-    config: { repository: 'example/apmixbot' },
+    config: { updateRegistry: 'https://registry.example' },
     answers: {
-      [`https://registry.npmjs.org/${PKG.name}/latest`]: new Error('offline'),
-      [`https://registry.mirror.example/${PKG.name}/latest`]: { version: '9.0.0' },
+      [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' },
+      [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' },
     },
-    result: { application: 'restart-required', version: '9.0.0' },
   })
   const view = await rt.updateCheck()
-  assert.deepEqual(fetched, [`https://registry.npmjs.org/${PKG.name}/latest`, `https://registry.mirror.example/${PKG.name}/latest`])
-  assert.equal(view.available, true)
-  assert.equal(view.latest, '9.0.0')
-  assert.equal(view.current, PKG.version)
   assert.equal(view.source, 'registry')
-  assert.equal(view.notesUrl, 'https://github.com/example/apmixbot/releases')
-  assert.equal(rt.updateStart().phase, 'installing')
-  await flush()
-  assert.deepEqual(installs, [[`${PKG.name}@9.0.0`, { registry: 'https://registry.mirror.example/' }]])
-  const done = await rt.updateCheck()
-  assert.equal(done.phase, 'installed')
-  assert.equal(done.installed, '9.0.0')
-  assert.equal(done.available, false)
+  assert.equal(view.available, false)
+  assert.equal(view.latest, null)
+  assert.throws(() => rt.updateStart(), /No ApmixBot update/)
+  assert.deepEqual([fetched, installs], [[], []])
 })
 
-test('a private registry of pnpm\'s own is asked alone, and an answer stands for a while', async () => {
-  const { rt, fetched } = start({
-    source: `${PKG.name}@^${PKG.version}`,
-    registries: { registry: null, fallbackRegistries: ['https://registry.mirror.example/'], resolved: 'https://npm.corp.example/' },
-    answers: { [`https://npm.corp.example/${PKG.name}/latest`]: { version: PKG.version } },
-  })
-  const view = await rt.updateCheck()
-  assert.equal(view.available, false)
-  assert.deepEqual(fetched, [`https://npm.corp.example/${PKG.name}/latest`])
+test('an answer stands for a while, and a fresh check asks again', async () => {
+  const { rt, fetched } = start({ source: 'github:example/apmixbot#v0.1.0', answers: { [LATEST]: { tag_name: `v${PKG.version}` } } })
+  assert.equal((await rt.updateCheck()).available, false)
   await rt.updateCheck()
-  assert.equal(fetched.length, 1)
+  assert.deepEqual(fetched, [LATEST])
   await rt.updateCheck({ fresh: true })
   assert.equal(fetched.length, 2)
 })
@@ -107,14 +93,20 @@ test('a private registry of pnpm\'s own is asked alone, and an answer stands for
 test('a versioned GitHub install follows the latest release tag and keeps its path', async () => {
   const { rt, installs } = start({
     source: 'github:example/apmixbot#v0.1.0&path:/apmixbot',
-    answers: { 'https://api.github.com/repos/example/apmixbot/releases/latest': { tag_name: 'v9.1.0' } },
+    config: { repository: 'example/apmixbot' },
+    answers: { [LATEST]: { tag_name: 'v9.1.0' } },
+    result: { application: 'restart-required', version: '9.1.0' },
   })
   const view = await rt.updateCheck()
   assert.equal(view.available, true)
   assert.equal(view.latest, '9.1.0')
-  rt.updateStart()
+  assert.equal(view.current, PKG.version)
+  assert.equal(view.notesUrl, 'https://github.com/example/apmixbot/releases')
+  assert.equal(rt.updateStart().phase, 'installing')
   await flush()
   assert.deepEqual(installs, [['github:example/apmixbot#v9.1.0&path:/apmixbot', {}]])
+  const done = await rt.updateCheck()
+  assert.deepEqual([done.phase, done.installed, done.available], ['installed', '9.1.0', false])
 })
 
 test('a versioned GitHub install follows the release to the repository\'s current address', async () => {
@@ -143,7 +135,7 @@ test('a linked checkout, an unversioned git install, or a disabled check never a
     assert.deepEqual(fetched, [])
     assert.throws(() => rt.updateStart(), /No ApmixBot update/)
   }
-  const { rt, fetched } = start({ source: `${PKG.name}@^${PKG.version}`, config: { updateCheck: false } })
+  const { rt, fetched } = start({ source: 'github:example/apmixbot#v0.1.0', config: { updateCheck: false } })
   assert.equal((await rt.updateCheck({ fresh: true })).available, false)
   assert.deepEqual(fetched, [])
 })
@@ -151,7 +143,7 @@ test('a linked checkout, an unversioned git install, or a disabled check never a
 test('in the desktop app, which updates as a whole, it never asks the network and offers nothing', async (t) => {
   process.env.APMIXBOT_APP = '1'
   t.after(() => { delete process.env.APMIXBOT_APP })
-  const { rt, fetched } = start({ source: `${PKG.name}@^${PKG.version}`, answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } } })
+  const { rt, fetched } = start({ source: 'github:example/apmixbot#v0.1.0', answers: { [LATEST]: { tag_name: 'v9.0.0' } } })
   const view = await rt.updateCheck({ fresh: true })
   assert.equal(view.source, 'app')
   assert.equal(view.available, false)
@@ -194,13 +186,10 @@ test('the star count comes from the repository, is kept for an hour, and survive
 
 test('without a source from the plugin manager, the profile\'s own dependency entry decides', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'apmixbot-update-'))
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: `^${PKG.version}` } }))
-  const { rt } = start({
-    profileDir: dir,
-    answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
-  })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: 'github:example/apmixbot#v0.1.0' } }))
+  const { rt } = start({ profileDir: dir, answers: { [LATEST]: { tag_name: 'v9.0.0' } } })
   const view = await rt.updateCheck()
-  assert.equal(view.source, 'registry')
+  assert.equal(view.source, 'git')
   assert.equal(view.available, true)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: 'link:/work/apmixbot' } }))
   assert.equal((await rt.updateCheck({ fresh: true })).source, 'path')
@@ -210,22 +199,21 @@ test('without a source from the plugin manager, the profile\'s own dependency en
 test('a check that finds nothing clears the version a check before it found', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'apmixbot-update-'))
   const setSource = source => writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: source } }))
-  setSource(`^${PKG.version}`)
-  const latest = `https://registry.npmjs.org/${PKG.name}/latest`
-  const answers = { [latest]: { version: '9.0.0' } }
+  setSource('github:example/apmixbot#v0.1.0')
+  const answers = { [LATEST]: { tag_name: 'v9.0.0' } }
   const { rt } = start({ profileDir: dir, answers })
   const offered = await rt.updateCheck()
   assert.equal(offered.available, true)
   assert.equal(offered.latest, '9.0.0')
-  // The profile now links a local checkout: the old registry offer must go.
+  // The profile now links a local checkout: the old offer must go.
   setSource('link:/work/apmixbot')
   const linked = await rt.updateCheck({ fresh: true })
   assert.equal(linked.available, false)
   assert.equal(linked.latest, null)
   assert.throws(() => rt.updateStart(), /No ApmixBot update/)
-  // Back on the registry with no copy answering: the offer stays cleared.
-  delete answers[latest]
-  setSource(`^${PKG.version}`)
+  // Back on the release with GitHub not answering: the offer stays cleared.
+  delete answers[LATEST]
+  setSource('github:example/apmixbot#v0.1.0')
   const gone = await rt.updateCheck({ fresh: true })
   assert.equal(gone.available, false)
   assert.equal(gone.latest, null)
@@ -235,9 +223,8 @@ test('a check that finds nothing clears the version a check before it found', as
 test('a failed install reports why and can be tried again', async () => {
   let attempt = 0
   const { rt, installs } = start({
-    source: `${PKG.name}@^${PKG.version}`,
-    config: { updateRegistry: 'https://registry.example' },
-    answers: { [`https://registry.example/${PKG.name}/latest`]: { version: '9.0.0' } },
+    source: 'github:example/apmixbot#v0.1.0',
+    answers: { [LATEST]: { tag_name: 'v9.0.0' } },
     result: () => (++attempt === 1
       ? { application: 'failed', error: { code: 'incompatible-version', diagnostic: 'needs a newer DSH' } }
       : { application: 'restart-required', version: '9.0.0' }),
@@ -252,6 +239,5 @@ test('a failed install reports why and can be tried again', async () => {
   rt.updateStart()
   await flush()
   assert.equal((await rt.updateCheck()).phase, 'installed')
-  assert.equal(installs.length, 2)
-  assert.deepEqual(installs[0][1], { registry: 'https://registry.example/' })
+  assert.deepEqual(installs, [['github:example/apmixbot#v9.0.0', {}], ['github:example/apmixbot#v9.0.0', {}]])
 })

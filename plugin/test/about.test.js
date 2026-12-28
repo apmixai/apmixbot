@@ -49,6 +49,11 @@ test('About links to the website, the support address and the social accounts', 
   ])
 })
 
+test('About offers no update for a copy that came from a registry', () => {
+  const [[, hint]] = rows({ source: 'registry', latest: null, checkedAt: Date.now() })
+  assert.equal(hint, 'Updates are not offered for this install.')
+})
+
 test('About keeps the repository links between the website and the contacts, and has no problem report', () => {
   const labels = rows({ repoUrl: 'https://github.com/example/apmixbot', notesUrl: 'https://github.com/example/apmixbot/releases' }).map(([label]) => label)
   assert.deepEqual(labels, ['ApmixBot', 'Website', 'Source code', 'Release notes', 'Support', 'X', 'Telegram'])

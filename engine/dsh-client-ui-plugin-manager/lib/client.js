@@ -155,7 +155,7 @@ window.__ModuleLoader__.load({
 			installGuideFill: "Use example",
 			installGuideFillAria: "Use the example {example}",
 			installGuideSafety: "Install only plugins you trust: they run with your permissions and can damage ApmixBot or leak your data.",
-			installUpgradeNotice: "On-demand Official plugins offer Update when their version differs from ApmixBot. To update other plugins, uninstall and reinstall them.",
+			installUpgradeNotice: "To update a plugin, uninstall it and install it again.",
 			registryToggle: "Registry",
 			registryLegend: "The npm registry the plugin is downloaded from",
 			registryDefault: "Default registry",
@@ -1950,9 +1950,7 @@ window.__ModuleLoader__.load({
 			"@apmixbot/dsh-experimental-session-search",
 			"@apmixbot/dsh-experimental-session-titles-bundle",
 			"@apmixbot/dsh-experimental-ralph-bundle",
-			"@apmixbot/dsh-experimental-plugin-market-bundle",
-			"@apmixbot/dsh-subagent-codex",
-			"@apmixbot/dsh-subagent-claude-code"
+			"@apmixbot/dsh-experimental-plugin-market-bundle"
 		];
 		/**
 		* Whether the main list shows an official optional bundle: the always-held ones, and any held-back one the profile enabled.
@@ -1964,7 +1962,7 @@ window.__ModuleLoader__.load({
 		}
 		/**
 		* Where an optional bundle sits on both lists: the always-held ones in their order, then the bundles neither list
-		* ranks, then the held-back ones in theirs, so Codex and Claude Code stay last on the More list.
+		* ranks, then the held-back ones in theirs.
 		* @param name - the bundle's package name.
 		* @returns the rank; bundles of equal rank keep the order the Host reported.
 		*/
