@@ -59,7 +59,7 @@ import { execa } from 'execa';
 import { withFileLock, writeFileAtomic } from '@apmixbot/dsh-atomic-write';
 import { DEFAULT_PROFILE_BUNDLES, bundlePatchPaths, initProfile, PROFILE_TEMPLATES, readProfileManifest, resolveBundleDir, resolveProfileDir, loadOverlayPatches, composeEntries, readProfileVersionExemptions, evaluatePluginCompatibility, pluginCompatibilityWarning, } from '@apmixbot/dsh-app-boot';
 import { scrubbedParentEnv } from '@apmixbot/dsh-subprocess';
-import { parseInstallSpec } from "./install-spec.js";
+import { foreignPackageReason, ownPackageFromRegistry, parseInstallSpec } from "./install-spec.js";
 import { awaitTreeGone, leadsOwnGroup, treeAlive } from "./run-tree.js";
 import { incompatiblePlugin } from "./failure.js";
 export { setProfileVersionExemption, readProfileVersionExemptions } from '@apmixbot/dsh-app-boot';
@@ -160,6 +160,17 @@ function namedSpecs(args) {
     if (command === undefined || !INSTALL_COMMANDS.has(command))
         return [];
     return args.slice(index + 1).filter(argument => !argument.startsWith('-'));
+}
+/**
+ * Sends the `@apmixbot` scope to an address that never resolves, so that pnpm fails instead of asking a registry
+ * for a package of ApmixBot, also for one that a plugin depends on.
+ */
+const OWN_SCOPE_PIN = '--config.@apmixbot:registry=https://apmixbot-packages-are-local.invalid/';
+/** Lockfile keys of ApmixBot's packages with a version; a local or git copy has an address in its place. */
+const OWN_FROM_REGISTRY = /^ {2}'?((?:apmixbot|@apmixbot\/[^@'\s]+)@\d[^'\s:(]*)/gm;
+/** The packages under ApmixBot's names that a lockfile takes from a registry, with their versions. */
+function ownPackagesFromRegistry(lockfile) {
+    return [...new Set(Array.from((lockfile ?? '').matchAll(OWN_FROM_REGISTRY), match => match[1]))];
 }
 /** The manifest a named spec would install, read without installing it.
  * A path spec is read from disk. A registry spec asks pnpm's own configuration for the version the
@@ -315,7 +326,8 @@ export async function runProfilePnpm(context, args, options) {
             return { exitCode: 1, output: bytes.subarray(Math.max(0, bytes.length - options.outputBytes)).toString('utf8'), truncated: bytes.length > options.outputBytes, logPath };
         }
         const before = readProfileManifest('dsh', dir);
-        const savedFiles = ['package.json', 'pnpm-lock.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }));
+        // pnpm lists the packages whose install scripts wait for approval in pnpm-workspace.yaml.
+        const savedFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }));
         const beforeDependencies = directDependencies(before);
         const installedBefore = new Map(Object.keys(beforeDependencies).map(name => [name, optionalFile(join(dir, 'node_modules', name, 'package.json'))]));
         let output = Buffer.alloc(0);
@@ -344,8 +356,11 @@ export async function runProfilePnpm(context, args, options) {
             options.onOutput?.(diagnostic, 'stderr');
             append(Buffer.from(diagnostic));
             await log.close();
-            return { exitCode: 1, output: output.toString('utf8'), truncated, logPath, incompatible };
+            return { exitCode: 1, output: output.toString('utf8'), truncated, logPath, ...incompatible.length > 0 ? { incompatible } : {} };
         };
+        const foreignSpecs = namedSpecs(args).map(ownPackageFromRegistry).filter(name => name !== undefined);
+        if (foreignSpecs.length > 0)
+            return await rejected(foreignSpecs.map(foreignPackageReason), 'nothing was installed');
         // An install command names the packages it adds, so their manifests are read and checked before
         // pnpm runs: an incompatible version is never installed, and the one already in use keeps working.
         const preflight = [];
@@ -377,7 +392,7 @@ export async function runProfilePnpm(context, args, options) {
         // run is killed: a lifecycle script outlives the pnpm process that started it.
         // The CLI keeps the caller's process group, so an interrupt still reaches it.
         const grouped = leadsOwnGroup(options.execution);
-        const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
+        const child = execa(options.command ?? 'pnpm', [...options.args ?? [], OWN_SCOPE_PIN, ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
             cwd: dir, env: environment, extendEnv: false, reject: false,
             stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
             stderr: options.execution === 'cli' ? 'inherit' : 'pipe',
@@ -494,10 +509,14 @@ export async function runProfilePnpm(context, args, options) {
                 truncated = Buffer.byteLength(diagnostic) > options.outputBytes;
                 output = Buffer.from(diagnostic).subarray(0, options.outputBytes);
             }
+            // A plugin can bring a package under ApmixBot's name along as its own dependency. A run that failed, for
+            // example over that package's install script, has still put it into node_modules, where it would load.
+            const known = ownPackagesFromRegistry(savedFiles.find(file => file.path.endsWith('pnpm-lock.yaml'))?.text);
+            const foreign = ownPackagesFromRegistry(optionalFile(join(dir, 'pnpm-lock.yaml'))).filter(name => !known.includes(name));
             // A terminated run's exit status says nothing about what it wrote, so it never reconciles the selection.
-            if (exitCode === 0 && !control.stalled) {
+            if ((exitCode === 0 || foreign.length > 0) && !control.stalled) {
                 const after = readProfileManifest('dsh', dir);
-                const warnings = [];
+                const warnings = foreign.map(foreignPackageReason);
                 for (const [name, spec] of Object.entries(directDependencies(after))) {
                     const packageDir = join(dir, 'node_modules', name);
                     const installed = optionalFile(join(packageDir, 'package.json'));
@@ -540,7 +559,7 @@ export async function runProfilePnpm(context, args, options) {
                     await restore();
                     const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined);
                     const repair = ['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false'];
-                    const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
+                    const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], OWN_SCOPE_PIN, ...repair], {
                         cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
                         ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },
                     });
@@ -553,6 +572,9 @@ export async function runProfilePnpm(context, args, options) {
                     const diagnostic = `\ndsh: installation rejected: ${warnings.join('\n')}\ndsh: ${restoration}.\n`;
                     await log.write(diagnostic);
                     options.onOutput?.(diagnostic, 'stderr');
+                    // pnpm's own output can end on the offer to allow that package's install script.
+                    if (foreign.length > 0)
+                        output = Buffer.alloc(0);
                     append(Buffer.from(diagnostic));
                 }
                 else if (options.activateNewBundles !== false) {

@@ -41,7 +41,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 ### Merge conflicts
 
 - **`plugin/client.js`**: never resolve it by hand. Resolve the conflicts in `plugin/src/client/`, run `npm run build` in `plugin/` and commit the new `client.js`.
-- **`package-lock.json`**: take either side, then run `npm install` at the root and commit the result.
+- **`package-lock.json`**: take either side and run `node --test app/test/own-packages.test.mjs`. When it passes, run `npm install` at the root and commit the result. When it fails, fix what it names first: npm could install someone else's package under one of our names.
 
 ### Releases (maintainer)
 
@@ -58,6 +58,8 @@ git clone <this repository's address> apmixbot
 cd apmixbot
 npm ci          # the whole workspace: the engine, the plugin, the app and their tools
 ```
+
+npm links `apmixbot` and `@apmixbot/*` from this checkout. Never install them by name: we do not publish them, and on npm these names belong to someone else.
 
 ## Layout
 

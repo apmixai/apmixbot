@@ -34,6 +34,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      # Before npm ci, which already runs install scripts: on npm, our package names are someone else's.
+      - run: node --test app/test/own-packages.test.mjs
+        working-directory: .
       # The whole workspace, from the root; the plugin tests need no Electron binary.
       - run: npm ci --no-fund --no-audit
         working-directory: .
@@ -55,6 +58,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node --test app/test/own-packages.test.mjs
+        working-directory: .
       # The test composes the profile and starts no window, so it needs no Electron binary.
       - run: npm ci --no-fund --no-audit
         working-directory: .
@@ -77,6 +82,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node --test app/test/own-packages.test.mjs
+        working-directory: .
       - run: npm ci --no-fund --no-audit
         working-directory: .
       - run: npm run dist
@@ -193,6 +200,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node --test app/test/own-packages.test.mjs
+        working-directory: .
       - run: npm ci --no-fund --no-audit
         working-directory: .
       - run: npm run dist

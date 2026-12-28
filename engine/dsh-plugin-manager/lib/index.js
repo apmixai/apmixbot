@@ -118,6 +118,30 @@ function parseInstallSpec(raw) {
 }
 /** A recorded dependency value pnpm resolves outside a registry: a protocol other than a registry alias, or an scp-like git address. */
 const NON_REGISTRY_VALUE = /^(?!(?:npm|jsr|workspace|catalog):)[a-z][a-z0-9+.-]*:|^[^@/:\s]+@[^:/\s]+:/i;
+/** The packages of ApmixBot itself: the engine's scope and the Bot plugin. */
+const OWN_PACKAGE = /^(?:apmixbot|@apmixbot\/.+)$/;
+/**
+* The package of ApmixBot that a spec would take from a registry, by its name or behind an alias. ApmixBot
+* publishes none, so a registry can only hold someone else's under such a name. A path, a tarball or a git
+* address says where the package comes from and is not reported.
+* @param raw - the spec as typed.
+* @returns the package name, or undefined for every other spec.
+*/
+function ownPackageFromRegistry(raw) {
+	const spec = raw.trim();
+	const [, name, value = ""] = /^((?:@[^@/]+\/)?[^@/:]+)(?:@(.*))?$/s.exec(spec) ?? [];
+	const target = /^(?:npm|jsr):((?:@[^@/]+\/)?[^@/]+)/.exec(name === void 0 ? spec : value)?.[1];
+	if (target === void 0 && NON_REGISTRY_VALUE.test(value)) return void 0;
+	return [target, name].find((candidate) => candidate !== void 0 && OWN_PACKAGE.test(candidate));
+}
+/**
+* Why a registry's copy of an ApmixBot package is refused, as one sentence.
+* @param name - the package, with or without its version.
+* @returns the reason.
+*/
+function foreignPackageReason(name) {
+	return `${name} on the registry does not come from ApmixBot, which publishes nothing there`;
+}
 /** The user information of an http(s) URL, up to the last `@` before the path, which holds a password or access token when present. */
 const HTTP_USER_INFO = /^((?:git\+)?https?:\/\/)[^/]*@/i;
 /**
@@ -388,6 +412,17 @@ function namedSpecs(args) {
 	if (command === void 0 || !INSTALL_COMMANDS.has(command)) return [];
 	return args.slice(index + 1).filter((argument) => !argument.startsWith("-"));
 }
+/**
+* Sends the `@apmixbot` scope to an address that never resolves, so that pnpm fails instead of asking a registry
+* for a package of ApmixBot, also for one that a plugin depends on.
+*/
+const OWN_SCOPE_PIN = "--config.@apmixbot:registry=https://apmixbot-packages-are-local.invalid/";
+/** Lockfile keys of ApmixBot's packages with a version; a local or git copy has an address in its place. */
+const OWN_FROM_REGISTRY = /^ {2}'?((?:apmixbot|@apmixbot\/[^@'\s]+)@\d[^'\s:(]*)/gm;
+/** The packages under ApmixBot's names that a lockfile takes from a registry, with their versions. */
+function ownPackagesFromRegistry(lockfile) {
+	return [...new Set(Array.from((lockfile ?? "").matchAll(OWN_FROM_REGISTRY), (match) => match[1]))];
+}
 /** The manifest a named spec would install, read without installing it.
 * A path spec is read from disk. A registry spec asks pnpm's own configuration for the version the
 * range selects and its dsh requirements (`engines` and peerDependencies). A git or tarball spec needs the fetch itself, so the
@@ -551,7 +586,11 @@ async function runProfilePnpm(context, args, options) {
 			};
 		}
 		const before = readProfileManifest("dsh", dir);
-		const savedFiles = ["package.json", "pnpm-lock.yaml"].map((name) => ({
+		const savedFiles = [
+			"package.json",
+			"pnpm-lock.yaml",
+			"pnpm-workspace.yaml"
+		].map((name) => ({
 			path: join(dir, name),
 			text: optionalFile(join(dir, name))
 		}));
@@ -587,9 +626,11 @@ async function runProfilePnpm(context, args, options) {
 				output: output.toString("utf8"),
 				truncated,
 				logPath,
-				incompatible
+				...incompatible.length > 0 ? { incompatible } : {}
 			};
 		};
+		const foreignSpecs = namedSpecs(args).map(ownPackageFromRegistry).filter((name) => name !== void 0);
+		if (foreignSpecs.length > 0) return await rejected(foreignSpecs.map(foreignPackageReason), "nothing was installed");
 		const preflight = [];
 		const exemptions = readProfileVersionExemptions(dir);
 		const registryFlags = args.filter((argument) => argument.startsWith("--registry="));
@@ -607,7 +648,7 @@ async function runProfilePnpm(context, args, options) {
 		if (preflight.length > 0) return await rejected(preflight, "nothing was installed");
 		const cancellation = new AbortController();
 		const grouped = leadsOwnGroup(options.execution);
-		const child = execa(options.command ?? "pnpm", [...options.args ?? [], ...args.map((arg) => anchorPathSpec(arg, context.cwd))], {
+		const child = execa(options.command ?? "pnpm", [...options.args ?? [], OWN_SCOPE_PIN, ...args.map((arg) => anchorPathSpec(arg, context.cwd))], {
 			cwd: dir,
 			env: environment,
 			extendEnv: false,
@@ -705,9 +746,11 @@ async function runProfilePnpm(context, args, options) {
 				truncated = Buffer.byteLength(diagnostic) > options.outputBytes;
 				output = Buffer.from(diagnostic).subarray(0, options.outputBytes);
 			}
-			if (exitCode === 0 && !control.stalled) {
+			const known = ownPackagesFromRegistry(savedFiles.find((file) => file.path.endsWith("pnpm-lock.yaml"))?.text);
+			const foreign = ownPackagesFromRegistry(optionalFile(join(dir, "pnpm-lock.yaml"))).filter((name) => !known.includes(name));
+			if ((exitCode === 0 || foreign.length > 0) && !control.stalled) {
 				const after = readProfileManifest("dsh", dir);
-				const warnings = [];
+				const warnings = foreign.map(foreignPackageReason);
 				for (const [name, spec] of Object.entries(directDependencies(after))) {
 					const packageDir = join(dir, "node_modules", name);
 					const installed = optionalFile(join(packageDir, "package.json"));
@@ -740,7 +783,7 @@ async function runProfilePnpm(context, args, options) {
 				if (warnings.length > 0) {
 					await restore();
 					const repair = ["install", savedFiles.some((file) => file.path.endsWith("pnpm-lock.yaml") && file.text !== void 0) ? "--frozen-lockfile" : "--config.lockfile=false"];
-					const repairing = execa(options.command ?? "pnpm", [...options.args ?? [], ...repair], {
+					const repairing = execa(options.command ?? "pnpm", [...options.args ?? [], OWN_SCOPE_PIN, ...repair], {
 						cwd: dir,
 						env: environment,
 						extendEnv: false,
@@ -758,6 +801,7 @@ async function runProfilePnpm(context, args, options) {
 					const diagnostic = `\ndsh: installation rejected: ${warnings.join("\n")}\ndsh: ${restoration}.\n`;
 					await log.write(diagnostic);
 					options.onOutput?.(diagnostic, "stderr");
+					if (foreign.length > 0) output = Buffer.alloc(0);
 					append(Buffer.from(diagnostic));
 				} else if (options.activateNewBundles !== false) await reconcile(before, dir, context.installAnchor, options);
 			}
@@ -878,7 +922,7 @@ const LOG_KINDS = [
 	["disk-full", /\bENOSPC\b|no space left on device/i],
 	["permission", /\bEACCES\b|\bEPERM\b|permission denied/i],
 	["integrity", /ERR_PNPM_TARBALL_INTEGRITY|ERR_PNPM_BAD_TARBALL_SIZE|\bEINTEGRITY\b/],
-	["unknown", /The requested URL returned error: 40[134]\b/],
+	["unknown", /The requested URL returned error: 40[134]\b|apmixbot-packages-are-local\.invalid/],
 	["network", /\bENOTFOUND\b|\bECONNRESET\b|\bETIMEDOUT\b|\bECONNREFUSED\b|\bEAI_AGAIN\b|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_5\d\d|ERR_PNPM_FETCH_TIMEOUT|\bFETCH_ERROR\b|socket hang up|Could not resolve host|unable to access/]
 ];
 /**
@@ -1867,6 +1911,8 @@ let PluginManager = (() => {
 					return inspection;
 				}
 				case "registry": {
+					const foreign = ownPackageFromRegistry(spec);
+					if (foreign !== void 0) return refused("invalid-spec", foreignPackageReason(foreign));
 					if (known.has(parsed.name)) return refused("already-installed", `${parsed.name} is already installed`);
 					const registries = [];
 					const refusedBy = (problem, reason) => ({

@@ -88,10 +88,10 @@ A user can always run the setup of a new version over the old one; an app built 
 To make an update, in `app/`:
 
 ```sh
-npm run set-version -- 1.0.1   # the new version, in every file that names it; it must be above the current one
-npm run dist                   # the setup: dist-pack/ApmixBot-1.0.1-win-x64.exe (run `npm run build` in plugin/ first when src/client changed)
+npm run set-version -- 1.0.2   # the new version, in every file that names it; it must be above the current one
+npm run dist                   # the setup: dist-pack/ApmixBot-1.0.2-win-x64.exe (run `npm run build` in plugin/ first when src/client changed)
 npm run check-packed           # the packaged app starts and answers
-npm run check-upgrade -- <the setup of the version before> dist-pack/ApmixBot-1.0.1-win-x64.exe
+npm run check-upgrade -- <the setup of the version before> dist-pack/ApmixBot-1.0.2-win-x64.exe
 ```
 
 `check-upgrade` (`scripts/check-upgrade.mjs`) makes the update as a user does: it installs the old setup, opens the installed app, installs the new setup over it while it is open, opens the updated app, and uninstalls. The app runs on throwaway folders, but the program is installed for the current user, so the check refuses to run where ApmixBot is installed. Keep the setup of every version you give out: it is the "version before" of the next check.

@@ -16,20 +16,14 @@ test('a new version goes into every file that names the old one, and nowhere els
     [after['package.json'].version, after['app/package.json'].version, after['plugin/package.json'].version, after['package-lock.json'].version],
     [next, next, next, next],
   )
-  // npm links the plugin of this checkout only while the app asks for its exact version.
-  assert.equal(after['app/package.json'].dependencies.apmixbot, next)
   const lock = after['package-lock.json'].packages
-  assert.deepEqual([lock[''].version, lock.app.version, lock.app.dependencies.apmixbot, lock.plugin.version], [next, next, next, next])
+  assert.deepEqual([lock[''].version, lock.app.version, lock.plugin.version], [next, next, next])
   // The files it was given are not changed, and nothing else in them moved.
   assert.equal(before['app/package.json'].version, current)
   const rest = (all) => {
     const copy = structuredClone(all)
     const lockFile = copy['package-lock.json']
-    for (const manifest of [copy['package.json'], copy['plugin/package.json'], lockFile, lockFile.packages[''], lockFile.packages.plugin]) delete manifest.version
-    for (const manifest of [copy['app/package.json'], lockFile.packages.app]) {
-      delete manifest.version
-      delete manifest.dependencies.apmixbot
-    }
+    for (const manifest of [copy['package.json'], copy['app/package.json'], copy['plugin/package.json'], lockFile, lockFile.packages[''], lockFile.packages.app, lockFile.packages.plugin]) delete manifest.version
     return copy
   }
   assert.deepEqual(rest(after), rest(before))

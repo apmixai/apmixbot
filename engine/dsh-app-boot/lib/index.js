@@ -561,10 +561,15 @@ const INSTALLATION_OWNED_PROFILE_TUPLES = { headless: [
 	"@apmixbot/dsh-headless"
 ] };
 /**
-* Bundles an earlier release shipped and the installation no longer carries;
-* {@link loadProfileDirectory} removes them from the profile's bundle list.
+* Bundles an earlier release shipped or offered and the installation no longer carries;
+* {@link loadProfileDirectory} removes them from the profile's bundle list. The subagent bundles were
+* only ever offered from the npm registry, where their names do not belong to ApmixBot.
 */
-const RETIRED_BUNDLES = new Set(["@apmixbot/dsh-experimental-schedule-bundle"]);
+const RETIRED_BUNDLES = new Set([
+	"@apmixbot/dsh-experimental-schedule-bundle",
+	"@apmixbot/dsh-subagent-claude-code",
+	"@apmixbot/dsh-subagent-codex"
+]);
 /** The bundle list a `dsh plugin` init uses for a name with no shipped template. */
 const DEFAULT_PROFILE_BUNDLES = ["@apmixbot/dsh-base"];
 /**
@@ -2398,35 +2403,13 @@ function prepareProfilePatches(ctx, patches, parentURL, binName = "dsh") {
 //#endregion
 //#region lib/types/official-bundle-packages.js
 /** Package admission shared by offline catalog generation and release ordering. */
-/** Public DSH release members available through the ordinary on-demand bundle installer. */
-const ON_DEMAND_BUNDLES = ["@apmixbot/dsh-subagent-claude-code", "@apmixbot/dsh-subagent-codex"];
+/** Bundles the plugin manager offers to install from the registry: none, since ApmixBot publishes no packages. */
+const ON_DEMAND_BUNDLES = [];
 //#endregion
 //#region lib/types/official-bundles.generated.js
 /** Generated offline Official bundle metadata. Run pnpm gen-official-bundle-catalog; do not edit. */
 /** Official on-demand entries, independent of installed packages and registry availability. */
-const OFFICIAL_ON_DEMAND_CATALOG = [{
-	packageName: "@apmixbot/dsh-subagent-claude-code",
-	meta: {
-		title: {
-			"en": "Claude Code subagent"
-		},
-		description: {
-			"en": "Delegate one task to Claude Code using its native authentication and settings."
-		},
-		icon: "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB4PSIxNC45ODkzIiB5PSIxNS4xODc3IiB3aWR0aD0iMTIuMjM2NSIgaGVpZ2h0PSIxMi4yMzY1IiByeD0iMiIgZmlsbD0idXJsKCNkc2hfcGx1Z2luX2FydF9SMGEpIiBmaWxsLW9wYWNpdHk9IjAuOCI+PC9yZWN0PjxyZWN0IHg9IjguODcxMDkiIHk9IjkuMDY5NyIgd2lkdGg9IjEyLjIzNjUiIGhlaWdodD0iMTIuMjM2NSIgcng9IjIiIGZpbGw9InVybCgjZHNoX3BsdWdpbl9hcnRfUjBiKSIgZmlsbC1vcGFjaXR5PSIwLjgiPjwvcmVjdD48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImRzaF9wbHVnaW5fYXJ0X1IwYSIgeDE9IjIxLjEwNzUiIHkxPSIxNS4xODc3IiB4Mj0iMjEuMTA3NSIgeTI9IjI3LjQyNDMiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjNDVFN0E0Ij48L3N0b3A+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDU5MDlEIj48L3N0b3A+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImRzaF9wbHVnaW5fYXJ0X1IwYiIgeDE9IjE0Ljk4OTQiIHkxPSI5LjA2OTciIHgyPSIxNC45ODk0IiB5Mj0iMjEuMzA2MyIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiM2OUI5RkYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzMjRERTIiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48L3N2Zz4K"
-	}
-}, {
-	packageName: "@apmixbot/dsh-subagent-codex",
-	meta: {
-		title: {
-			"en": "Codex subagent"
-		},
-		description: {
-			"en": "Delegate one task to Codex using its native authentication and settings."
-		},
-		icon: "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB4PSIxNC45ODkzIiB5PSIxNS4xODc3IiB3aWR0aD0iMTIuMjM2NSIgaGVpZ2h0PSIxMi4yMzY1IiByeD0iMiIgZmlsbD0idXJsKCNkc2hfcGx1Z2luX2FydF9SMGEpIiBmaWxsLW9wYWNpdHk9IjAuOCI+PC9yZWN0PjxyZWN0IHg9IjguODcxMDkiIHk9IjkuMDY5NyIgd2lkdGg9IjEyLjIzNjUiIGhlaWdodD0iMTIuMjM2NSIgcng9IjIiIGZpbGw9InVybCgjZHNoX3BsdWdpbl9hcnRfUjBiKSIgZmlsbC1vcGFjaXR5PSIwLjgiPjwvcmVjdD48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImRzaF9wbHVnaW5fYXJ0X1IwYSIgeDE9IjIxLjEwNzUiIHkxPSIxNS4xODc3IiB4Mj0iMjEuMTA3NSIgeTI9IjI3LjQyNDMiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjNDVFN0E0Ij48L3N0b3A+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDU5MDlEIj48L3N0b3A+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImRzaF9wbHVnaW5fYXJ0X1IwYiIgeDE9IjE0Ljk4OTQiIHkxPSI5LjA2OTciIHgyPSIxNC45ODk0IiB5Mj0iMjEuMzA2MyIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiM2OUI5RkYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzMjRERTIiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48L3N2Zz4K"
-	}
-}];
+const OFFICIAL_ON_DEMAND_CATALOG = [];
 //#endregion
 //#region lib/types/config-schema/native.js
 /** Identity checks at the plugin-export and lazy-builder boundaries. */
