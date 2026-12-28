@@ -87,6 +87,31 @@ export function parseInstallSpec(raw) {
 }
 /** A recorded dependency value pnpm resolves outside a registry: a protocol other than a registry alias, or an scp-like git address. */
 const NON_REGISTRY_VALUE = /^(?!(?:npm|jsr|workspace|catalog):)[a-z][a-z0-9+.-]*:|^[^@/:\s]+@[^:/\s]+:/i;
+/** The packages of ApmixBot itself: the engine's scope and the Bot plugin. */
+const OWN_PACKAGE = /^(?:apmixbot|@apmixbot\/.+)$/;
+/**
+ * The package of ApmixBot that a spec would take from a registry, by its name or behind an alias. ApmixBot
+ * publishes none, so a registry can only hold someone else's under such a name. A path, a tarball or a git
+ * address says where the package comes from and is not reported.
+ * @param raw - the spec as typed.
+ * @returns the package name, or undefined for every other spec.
+ */
+export function ownPackageFromRegistry(raw) {
+    const spec = raw.trim();
+    const [, name, value = ''] = /^((?:@[^@/]+\/)?[^@/:]+)(?:@(.*))?$/s.exec(spec) ?? [];
+    const target = /^(?:npm|jsr):((?:@[^@/]+\/)?[^@/]+)/.exec(name === undefined ? spec : value)?.[1];
+    if (target === undefined && NON_REGISTRY_VALUE.test(value))
+        return undefined;
+    return [target, name].find(candidate => candidate !== undefined && OWN_PACKAGE.test(candidate));
+}
+/**
+ * Why a registry's copy of an ApmixBot package is refused, as one sentence.
+ * @param name - the package, with or without its version.
+ * @returns the reason.
+ */
+export function foreignPackageReason(name) {
+    return `${name} on the registry does not come from ApmixBot, which publishes nothing there`;
+}
 /** The user information of an http(s) URL, up to the last `@` before the path, which holds a password or access token when present. */
 const HTTP_USER_INFO = /^((?:git\+)?https?:\/\/)[^/]*@/i;
 /**

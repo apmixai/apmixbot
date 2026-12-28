@@ -48,6 +48,20 @@ export declare class InvalidInstallSpecError extends Error {
  */
 export declare function parseInstallSpec(raw: string): ParsedInstallSpec;
 /**
+ * The package of ApmixBot that a spec would take from a registry, by its name or behind an alias. ApmixBot
+ * publishes none, so a registry can only hold someone else's under such a name. A path, a tarball or a git
+ * address says where the package comes from and is not reported.
+ * @param raw - the spec as typed.
+ * @returns the package name, or undefined for every other spec.
+ */
+export declare function ownPackageFromRegistry(raw: string): string | undefined;
+/**
+ * Why a registry's copy of an ApmixBot package is refused, as one sentence.
+ * @param name - the package, with or without its version.
+ * @returns the reason.
+ */
+export declare function foreignPackageReason(name: string): string;
+/**
  * The spec `pnpm add` accepts for a dependency the profile manifest records. A git address, URL, or other
  * non-registry protocol is the recorded value without the user information of an http(s) URL, whose query string
  * is kept; a `file:` or `link:` path, which pnpm records relative to the profile or with `~` for the home
