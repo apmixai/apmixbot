@@ -1,7 +1,7 @@
 {
   "name": "apmixbot-desktop",
   "productName": "ApmixBot",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "ApmixBot desktop app: the ApmixBot team on its own pinned DSH.",
   "author": "ApmixBot",
