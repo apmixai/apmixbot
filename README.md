@@ -13,6 +13,8 @@ ApmixBot is a team of AI bots: you create your own bots, then talk and work with
 
 ## Install
 
+ApmixBot is not on npm: install it only in the ways below. Since 28 December 2026 the npm names `apmixbot` and `@apmixbot/*` belong to an unknown account, and two of its packages send your computer's name and your user name to an outside server when they are installed. If you installed one of them, remove it.
+
 **Desktop app (Windows, macOS)**
 
 Download ApmixBot from the [latest release](../../releases/latest):
