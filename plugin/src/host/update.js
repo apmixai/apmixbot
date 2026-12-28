@@ -1,12 +1,11 @@
-// Updates: compare this package's version with the newest release where it was
-// installed from (the npm registry, or a GitHub tag for a versioned git install)
-// and, when the user asks, reinstall it through the engine's plugin manager. A new version
-// runs from the next the engine start. A linked or local checkout is never offered one.
+// Updates: compare this package's version with the newest GitHub release of a versioned
+// git install and, when the user asks, reinstall it through the engine's plugin manager.
+// A new version runs from the next start of the engine. No other copy is offered one, and
+// no registry is ever asked: ApmixBot publishes nothing on npm, where its name is someone else's.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
-export const OFFICIAL_REGISTRY = 'https://registry.npmjs.org/'
 // Every window that opens asks; within this long the last answer stands.
 export const CHECK_TTL_MS = 10 * 60_000
 export const FETCH_TIMEOUT_MS = 8000
@@ -58,26 +57,10 @@ export function sourceOf(spec) {
   return { kind: 'registry' }
 }
 
-const normalizeRegistry = url => `${String(url).trim().replace(/\/+$/, '')}/`
-export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name))
-
 export const fetchJson = async (url, headers = {}) => {
   const response = await fetch(url, { headers: { accept: 'application/json', ...headers }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
   if (!response.ok) throw new Error(`${url} answered ${response.status}`)
   return response.json()
-}
-
-// The registries the plugin manager installs from, in its order: its configured
-// first one (else pnpm's own), then the fallbacks, unless that first one is private.
-export async function registryPlan(config, manager) {
-  if (typeof config.updateRegistry === 'string' && config.updateRegistry !== '') return [normalizeRegistry(config.updateRegistry)]
-  const configured = await Promise.resolve(manager?.registries?.()).catch(() => null)
-  if (!configured) return [OFFICIAL_REGISTRY]
-  const fallbacks = (configured.fallbackRegistries ?? []).map(normalizeRegistry)
-  const own = configured.resolved ? normalizeRegistry(configured.resolved) : null
-  const first = configured.registry ? normalizeRegistry(configured.registry) : own ?? OFFICIAL_REGISTRY
-  const isPublic = first === OFFICIAL_REGISTRY || fallbacks.includes(first)
-  return isPublic ? [...new Set([first, ...fallbacks])] : [first]
 }
 
 // The plugin manager's `source` for this package; the engine releases before it reported
@@ -146,16 +129,6 @@ export function install(rt) {
     return stars.count
   }
 
-  async function newestFromRegistry() {
-    for (const registry of await registryPlan(config, manager())) {
-      try {
-        const version = cleanVersion((await fetchJson(`${registry}${encodeName(PKG.name)}/latest`)).version)
-        if (version) return { version, spec: `${PKG.name}@${version}`, registry }
-      } catch { /* unreachable, or no copy there yet: ask the next one */ }
-    }
-    return null
-  }
-
   async function newestFromGitHub(source) {
     if (!source.ref) return null
     const release = await fetchJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`, { 'user-agent': `${PKG.name}/${PKG.version}` })
@@ -175,13 +148,12 @@ export function install(rt) {
     status.source = source.kind
     let found = null
     try {
-      if (source.kind === 'registry') found = await newestFromRegistry()
-      else if (source.kind === 'git') found = await newestFromGitHub(source)
+      if (source.kind === 'git') found = await newestFromGitHub(source)
     } catch (error) {
       rt.warn('apmixbot: update check failed: %s', error?.message ?? error)
     }
     status.checkedAt = Date.now()
-    // Nothing found now (a linked checkout, a moved tag, an unreachable registry)
+    // Nothing found now (a linked checkout, a moved tag, an unreachable GitHub)
     // retires the version a check before it found; offering it would install over
     // a source that never updates.
     if (found === null) {
@@ -214,7 +186,7 @@ export function install(rt) {
     if (typeof service?.installBundle !== 'function') throw new Error('The engine plugin manager is not available in this profile')
     const chosen = target
     Object.assign(status, { phase: 'installing', error: null })
-    void Promise.resolve(service.installBundle(chosen.spec, chosen.registry ? { registry: chosen.registry } : {}))
+    void Promise.resolve(service.installBundle(chosen.spec, {}))
       .then((result) => {
         if (result?.error || !['applied', 'restart-required'].includes(result?.application)) {
           throw new Error(result?.error?.diagnostic ?? result?.error?.code ?? `install ${result?.application ?? 'failed'}`)

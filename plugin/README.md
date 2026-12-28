@@ -57,12 +57,11 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     memoryReview: true              # false leaves memory to the Bots' own remember calls
     diagnosticsFile: false          # keep the error log in memory only; default <home>/logs/diagnostics.jsonl
     updateCheck: true               # look for a newer ApmixBot when a window opens; default true
-    updateRegistry: https://registry.example/   # ask only this npm registry for updates
     repository: owner/apmixbot      # this copy's GitHub repository; default package.json's (none)
     github: false                   # hide the GitHub connector; default shown in Connectors
 ```
 
-**Updates**: in the desktop app and the Docker image the plugin updates with them, so it asks nothing. Installed in a profile from a registry, ApmixBot asks that registry for a newer release when a window opens (or the latest GitHub release for a `github:…#vX.Y.Z` install). A newer version shows a cloud button at the top right of the sidebar; **Update** reinstalls ApmixBot through the engine's plugin manager, and the new version runs from the next start. A linked or local checkout, or a `.tgz` installed from a path, is never offered an update. Settings → About ApmixBot shows the same state, with **Check for updates** to ask again at once.
+**Updates**: in the desktop app and the Docker image the plugin updates with them, so it asks nothing. Installed in a profile from a versioned GitHub address (`github:…#vX.Y.Z`), ApmixBot asks GitHub for a newer release when a window opens. A newer version shows a cloud button at the top right of the sidebar; **Update** reinstalls ApmixBot through the engine's plugin manager, and the new version runs from the next start. A linked or local checkout, or a `.tgz` installed from a path, is never offered an update. ApmixBot is not published on npm, where its names belong to someone else, so no registry is asked and the engine refuses to install `apmixbot` or `@apmixbot/*` from one. Settings → About ApmixBot shows the same state, with **Check for updates** to ask again at once.
 
 **Repository**: the About page links to the GitHub repository named by the `repository` option, else by `repository` in `package.json`, for its source, stars and release notes. This copy names none, so it links to no repository and asks GitHub nothing; set one when the copy has a public home. The page also links to the ApmixBot website, the support address and the X and Telegram accounts.
 
